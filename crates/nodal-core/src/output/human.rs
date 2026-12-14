@@ -1,9 +1,4 @@
 //! The human renderer: blocks of text, and the one place that lays them out.
-//!
-//! A read type does not print itself. It describes itself as a [`Doc`] of blocks, and
-//! this file decides indentation, label widths, column widths and separators. Layout is
-//! therefore one implementation with one set of tests, and a read type added later
-//! cannot invent an alignment of its own.
 
 use std::fmt;
 
@@ -16,10 +11,8 @@ pub const NONE: &str = "—";
 /// The separator between items that share one cell or one field value.
 pub const JOIN: &str = " · ";
 
-/// One indent level, in spaces.
 const STEP: usize = 2;
 
-/// The blank kept between a label or a column and whatever follows it.
 const GAP: usize = 2;
 
 /// One `label   value` pair. The value may hold newlines; continuation lines are
@@ -190,18 +183,14 @@ impl fmt::Display for Doc {
     }
 }
 
-/// `count` spaces.
 fn pad(count: usize) -> String {
     " ".repeat(count)
 }
 
-/// How wide a run of cells is, counted in characters rather than bytes so that the
-/// separators and placeholders this module uses do not skew a column.
 fn width(text: &str) -> usize {
     text.chars().count()
 }
 
-/// Lay out `label   value` pairs, aligning continuation lines under the value.
 fn field_lines(indent: usize, fields: &[Field]) -> Vec<String> {
     let margin = pad(indent * STEP);
     let label_width = fields.iter().map(|field| width(&field.label)).max().unwrap_or(0) + GAP;
@@ -218,7 +207,6 @@ fn field_lines(indent: usize, fields: &[Field]) -> Vec<String> {
     lines
 }
 
-/// The width of every column: the widest of its heading and its cells.
 fn column_widths(table: &Table) -> Vec<usize> {
     let mut widths: Vec<usize> = table.headers.iter().map(|head| width(head)).collect();
     for row in &table.rows {
@@ -233,8 +221,6 @@ fn column_widths(table: &Table) -> Vec<usize> {
     widths
 }
 
-/// Lay out one row against known column widths. The last cell is never padded, so no
-/// line carries trailing blanks.
 fn row_line(margin: &str, widths: &[usize], cells: &[String]) -> String {
     let mut line = String::from(margin);
     for (index, cell) in cells.iter().enumerate() {
@@ -248,7 +234,6 @@ fn row_line(margin: &str, widths: &[usize], cells: &[String]) -> String {
     line
 }
 
-/// Lay out a heading row and its rows.
 fn table_lines(indent: usize, table: &Table) -> Vec<String> {
     let margin = pad(indent * STEP);
     let widths = column_widths(table);
@@ -291,10 +276,6 @@ pub fn since(now: Timestamp, then: Timestamp) -> String {
 /// How long there is until `then`, from `now`. A retention that has already run out
 /// reads as [`NOW`], the same as one under a minute away, because both mean the next
 /// sweep takes it.
-///
-/// This is the counterpart of [`since`] and not a variant of it: a moment ahead is said
-/// with "in" and a moment behind with "ago", and a line that says the wrong one of the
-/// two states the opposite of what is true.
 #[must_use]
 pub fn until(now: Timestamp, then: Timestamp) -> String {
     let left = span(then, now);
@@ -302,16 +283,11 @@ pub fn until(now: Timestamp, then: Timestamp) -> String {
 }
 
 /// The calendar day `at` falls on, in UTC, written as `2026-08-19`.
-///
-/// What a moment is called once it is too far off for a length to help. "23 d ago" is a
-/// subtraction the reader has to do before it means anything; a date is something they
-/// can hold against what they remember doing.
 #[must_use]
 pub fn date(at: Timestamp) -> String {
     at.to_offset_date_time().date().to_string()
 }
 
-/// What an elapsed time under a minute is called, in both forms.
 const NOW: &str = "now";
 
 /// How long there is between `then` and `now`, as a length rather than as a moment.
@@ -422,8 +398,6 @@ mod tests {
         assert_eq!(span(now, at("2026-09-04T12:00:00Z")), "2 d");
     }
 
-    /// A moment ahead is said with "in". Saying "ago" here states the opposite of what
-    /// is true, which is what a retention line did before this function existed.
     #[test]
     fn a_moment_still_to_come_is_said_forwards() {
         let now = at("2026-09-06T12:00:00Z");

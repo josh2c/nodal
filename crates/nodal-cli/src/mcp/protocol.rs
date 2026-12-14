@@ -1,13 +1,4 @@
 //! JSON-RPC 2.0 over lines of text: the whole of what the tool surface speaks.
-//!
-//! Hand-written on `serde_json`, and small enough to read in one sitting, because the
-//! alternative is a runtime. Every message is one line of JSON on standard input and
-//! every answer is one line on standard output. Nothing here is asynchronous: a request
-//! is read, answered and written before the next line is read, which is what a stdio
-//! transport with one client is.
-//!
-//! A message with no `id` is a notification. It is acted on and never answered, which is
-//! the rule that keeps this loop correct without any bookkeeping of its own.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -30,16 +21,7 @@ pub struct Message {
 impl Message {
     /// Read one line as a request, or say what is wrong with it.
     ///
-    /// The checks are the protocol's own, and each one answers with the identifier the
-    /// line carried where it carried one, because a client matches answers by
-    /// identifier and an answer under `null` is an answer it cannot match.
-    ///
-    /// A batch is refused rather than half-supported. The 2025 protocol removed
-    /// batching, and a server that accepted an array would have to decide what a partial
-    /// failure means.
-    ///
     /// # Errors
-    ///
     /// The identifier to answer under, and the failure to answer with.
     pub fn read(line: &str) -> Result<Self, (Value, Failure)> {
         let value: Value = serde_json::from_str(line).map_err(|why| {
@@ -145,9 +127,6 @@ impl Answer {
     }
 
     /// The answer as the one line that goes back.
-    ///
-    /// A value this small always encodes, and a rendering that could not would leave the
-    /// client waiting, so the fallback is a failure with no result rather than nothing.
     #[must_use]
     pub fn line(&self) -> String {
         serde_json::to_string(self).unwrap_or_else(|_| {

@@ -1,27 +1,11 @@
 //! Inference: read what a project already says about itself and propose a recipe.
-//!
-//! Measured against real projects before it was written: a Node project with a local
-//! Supabase stack needs a recipe of a few lines, most of them confirmations rather than
-//! decisions. The engine keeps that shape: every source proposes keys it can defend
-//! from a file it read, records how sure it is, and raises a [`Gap`] instead of
-//! guessing when the answer is not in the repository.
-//!
-//! Each source is one file and one function, `infer(project, so_far) -> Proposal`. They
-//! run in the order of [`SOURCES`], and a later source may read what earlier ones
-//! proposed — the migration commands need the package manager, for example. Nothing
-//! else couples them, so adding a stack means adding a file and a row.
 
-pub mod backend;
-pub mod cargo;
-pub mod env_names;
-pub mod layout;
-pub mod migrations;
-pub mod package_manager;
-pub mod python;
-pub mod scripts;
-pub mod services;
-pub mod source;
-pub mod toolchain;
+mod sources;
+
+pub use crate::recipe::infer::sources::{
+    backend, cargo, env_names, layout, migrations, package_manager, python, scripts, services,
+    source, toolchain,
+};
 
 use std::collections::BTreeMap;
 
@@ -34,10 +18,6 @@ use crate::recipe::merge::Merge;
 pub use crate::recipe::infer::source::Project;
 
 /// How much a proposed key can be relied on.
-///
-/// `High` means a file states it: a lockfile names the package manager, a script exists
-/// under the name it is used by. `Medium` means it follows from a convention Nodal
-/// chose, and is the level at which `nodal init` asks for a confirmation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Confidence {
@@ -73,8 +53,6 @@ impl Proposal {
         self
     }
 
-    /// Fold a later source into this one. Earlier sources win, because the table runs
-    /// from the most direct evidence to the least.
     fn absorb(&mut self, later: Self) {
         let earlier = std::mem::take(&mut self.recipe);
         self.recipe = earlier.merge(later.recipe);
@@ -85,11 +63,8 @@ impl Proposal {
     }
 }
 
-/// One inference source: what it is called, and the function that runs it.
 type Source = (&'static str, fn(&Project, &Recipe) -> Proposal);
 
-/// Every source, in the order they run. A later source may read what earlier ones
-/// proposed; nothing may read what a later one will.
 const SOURCES: &[Source] = &[
     ("package manager", package_manager::infer),
     ("toolchain", toolchain::infer),
@@ -112,8 +87,6 @@ pub fn infer(project: &Project) -> Proposal {
         tracing::debug!(source = name, gaps = found.gaps.len(), "recipe inference: source ran");
         proposal.absorb(found);
     }
-    // After every source, not inside one: which manager leads the repository follows
-    // from the build command the sources together arrived at.
     package_manager::lead(&mut proposal.recipe);
     proposal.gaps.sort_by_key(|gap| gap.key);
     proposal.gaps.dedup_by_key(|gap| gap.key);

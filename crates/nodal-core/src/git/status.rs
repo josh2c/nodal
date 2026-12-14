@@ -1,7 +1,4 @@
 //! `git status --porcelain=v2` parsing into a summary the rest of Nodal can reason about.
-//!
-//! Dirtiness is computed from Git at the moment it matters and never stored, so this
-//! parser is on the hot path of every uniqueness check.
 
 use std::path::PathBuf;
 
@@ -76,22 +73,6 @@ pub enum State {
 }
 
 /// What a record's `<sub>` field says about the path it names.
-///
-/// Git writes `N...` for a path that is not a submodule, and `S<c><m><u>` for one that
-/// is: `c` when the commit the superproject records for it has moved, `m` when the
-/// submodule's own working tree holds modified tracked files, and `u` when it holds
-/// untracked ones. Each letter is a dot when it does not apply.
-///
-/// The three are not one answer, because two of them travel and one does not. A moved
-/// commit is a gitlink, which is in the superproject's own index and reaches a patch
-/// like any other change; modified and untracked content is inside a repository the
-/// superproject does not hold and reaches nothing. That is the distinction
-/// [`Submodule::holds_work`] is about.
-///
-/// **What Git reports here depends on how it was asked.** `submodule.<name>.ignore` and
-/// `diff.ignoreSubmodules` can hide any of the three, and a reading that wants all of
-/// them has to pass `--ignore-submodules=none`
-/// ([`super::Git::status_of_submodules_too`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Submodule {
     /// The path is not a submodule. Every `?`, `!` and `N...` record.
@@ -129,10 +110,6 @@ impl Submodule {
     }
 
     /// Whether the submodule's own working tree holds work no commit of its own holds.
-    ///
-    /// This is what nothing in the superproject can reproduce: it lives in a repository
-    /// the superproject only records a commit of. A moved commit is not it — that is a
-    /// gitlink, and a gitlink is in the superproject's own index.
     #[must_use]
     pub fn holds_work(self) -> bool {
         matches!(self, Self::Yes { modified: true, .. } | Self::Yes { untracked: true, .. })
@@ -195,7 +172,6 @@ impl Summary {
     }
 }
 
-/// The header fields collected while parsing, before they become a [`Summary`].
 #[derive(Default)]
 struct Headers {
     oid: Option<String>,
@@ -206,7 +182,6 @@ struct Headers {
 }
 
 impl Headers {
-    /// Absorb one `# key value` header line.
     fn absorb(&mut self, record: &str) {
         let Some((key, value)) = record.trim_start_matches("# ").split_once(' ') else {
             return;
@@ -220,7 +195,6 @@ impl Headers {
         }
     }
 
-    /// Absorb the `+N -M` ahead/behind counts.
     fn absorb_ab(&mut self, value: &str) {
         let mut counts = value.split(' ').filter_map(|count| {
             let (sign, digits) = count.split_at(1);
@@ -235,7 +209,6 @@ impl Headers {
         }
     }
 
-    /// Resolve the headers into a [`Head`].
     fn head(&self, args: &[String]) -> Result<Head> {
         let branch = self.branch.as_deref().unwrap_or("(detached)");
         let oid = self.oid.as_deref().unwrap_or("(initial)");
@@ -250,11 +223,6 @@ impl Headers {
     }
 }
 
-/// Parse the NUL-separated records of `git status --porcelain=v2 --branch -z`.
-///
-/// # Errors
-/// [`Error::GitParse`] when a record does not have the documented shape, or when the
-/// header lines do not identify HEAD.
 pub(super) fn parse(args: &[String], records: &[&str]) -> Result<Summary> {
     let mut headers = Headers::default();
     let mut entries = Vec::new();
@@ -282,8 +250,6 @@ pub(super) fn parse(args: &[String], records: &[&str]) -> Result<Summary> {
     })
 }
 
-/// Split the `XY <sub> <fields…> <path>` tail of a v2 record into the three parts of it
-/// this module keeps: the `XY` field, the `<sub>` field, and the path.
 fn split_fields(args: &[String], body: &str, fields: usize) -> Result<(State, Submodule, PathBuf)> {
     let malformed = || Error::GitParse { args: args.to_vec(), record: body.to_owned() };
     let parts: Vec<&str> = body.splitn(fields + 1, ' ').collect();
@@ -299,13 +265,11 @@ fn split_fields(args: &[String], body: &str, fields: usize) -> Result<(State, Su
     Ok((state, Submodule::parse(sub), PathBuf::from(path)))
 }
 
-/// `1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>`
 fn ordinary(args: &[String], body: &str) -> Result<Entry> {
     let (state, submodule, path) = split_fields(args, body, 7)?;
     Ok(Entry { path, origin: None, state, submodule })
 }
 
-/// `2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <Xscore> <path>` with the origin path next.
 fn renamed(args: &[String], body: &str, origin: Option<&str>) -> Result<Entry> {
     let (state, submodule, path) = split_fields(args, body, 8)?;
     let origin =
@@ -313,13 +277,11 @@ fn renamed(args: &[String], body: &str, origin: Option<&str>) -> Result<Entry> {
     Ok(Entry { path, origin: Some(PathBuf::from(origin)), state, submodule })
 }
 
-/// `u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>`
 fn unmerged(args: &[String], body: &str) -> Result<Entry> {
     let (_, submodule, path) = split_fields(args, body, 9)?;
     Ok(Entry { path, origin: None, state: State::Unmerged, submodule })
 }
 
-/// `? <path>` and `! <path>`, which carry no `<sub>` field.
 fn plain(body: &str, state: State) -> Entry {
     Entry { path: PathBuf::from(body), origin: None, state, submodule: Submodule::No }
 }
@@ -350,9 +312,6 @@ mod tests {
 
     #[test]
     fn only_a_submodules_own_working_tree_counts_as_work_it_holds() {
-        // A moved commit is a gitlink, which is in the superproject's own index and
-        // travels in a patch. The other two are in a repository the superproject does
-        // not hold, and travel nowhere.
         assert!(!Submodule::No.holds_work());
         assert!(!Submodule::parse("SC..").holds_work());
         assert!(Submodule::parse("S.M.").holds_work());

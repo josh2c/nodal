@@ -1,36 +1,15 @@
 //! The domain model: plain data with `serde` and JSON schemas, and no IO.
-//!
-//! One type per row of the data model. Every value that has a shape is a validated
-//! newtype rather than a `String`, so an invalid branch name or database name is
-//! rejected where it enters the process instead of where it is used. The JSON schemas
-//! in `schemas/` are generated from these types by [`schema::documents`] and diffed in
-//! CI, which is what makes them a contract other tools can build on.
 
+mod records;
 mod scalar;
 
-pub mod actor;
-pub mod base;
-pub mod db_template;
-pub mod environment;
-pub mod event;
-pub mod fingerprint;
-pub mod ids;
-pub mod lease;
-pub mod lock;
-pub mod manifest;
-pub mod needs;
-pub mod operation;
-pub mod port;
-pub mod project;
-pub mod readiness;
-pub mod reading;
 pub mod recipe;
 pub mod schema;
-pub mod session;
-pub mod timestamp;
-pub mod trash;
-pub mod unit;
-pub mod version;
+
+pub use crate::model::records::{
+    actor, base, db_template, environment, event, fingerprint, ids, lease, lock, manifest, needs,
+    operation, port, project, readiness, reading, session, timestamp, trash, unit, version,
+};
 
 pub use crate::model::actor::{Actor, ActorKind, ActorName};
 pub use crate::model::base::{Base, CommitId};

@@ -268,6 +268,7 @@ impl Owned {
             Proof::Leader(_) => listing(self.target)
                 .iter()
                 .filter_map(|line| first_word(line)?.parse().ok())
+                .filter(|pid| Live.alive(Target::Process(*pid)))
                 .collect(),
             Proof::Adopted(held) => held.running().then_some(held.pid).into_iter().collect(),
             Proof::Survivors(held) => {

@@ -1,22 +1,4 @@
 //! Declaring the tool server to an agent, in the file an agent reads it from.
-//!
-//! The hooks in [`super::claude_code`] are one vendor's. This is not: `nodal mcp` speaks
-//! the model context protocol, so any agent that speaks it reaches every tool without a
-//! hook of its own. What is vendor-shaped is only where the declaration is written, and
-//! the declaration itself is four fields.
-//!
-//! The file is the project's `.mcp.json`, which is the project-scoped server list, so a
-//! machine with three projects declares three servers and none of them reaches another
-//! project. It is written with the same marked region the hooks are
-//! ([`super::settings::add_member`]): one contiguous piece of text Nodal can find again,
-//! so removing it leaves the file byte for byte the file it was, with every other server
-//! somebody declared still in it.
-//!
-//! The command is the name `nodal` and not the path of the binary that wrote it. This
-//! file is committed in most projects, so an absolute path would put one person's home
-//! directory in the repository and hand every teammate a server that is not there. The
-//! name resolves the way every other tool in that project resolves: on the search path
-//! of whoever starts the agent.
 
 use std::path::{Path, PathBuf};
 
@@ -52,9 +34,6 @@ pub const COMMAND: &str = "nodal";
 
 /// Declare the server in the project at `root`, and answer with the file that changed.
 ///
-/// `Ok(None)` means the file already declares it exactly this way, which is what a
-/// second `nodal init --claude-hooks` finds.
-///
 /// # Errors
 /// [`Error::InvalidValue`] when the file is not a JSON object, and [`Error::Io`] when it
 /// cannot be read or written.
@@ -69,10 +48,6 @@ pub fn install(root: &Path) -> Result<Option<PathBuf>> {
 }
 
 /// Take the declaration out of the file at `file`.
-///
-/// A file that holds nothing else afterwards is removed rather than left as an empty
-/// document. A file holding somebody else's servers keeps them and everything else it
-/// had, to the byte.
 ///
 /// # Errors
 /// [`Error::Io`] when the file cannot be read, written or removed.
@@ -100,9 +75,6 @@ pub fn declared(file: &Path) -> Result<bool> {
 
 /// Read the file, so a caller can refuse before it writes anything.
 ///
-/// `nodal init` writes two files, and a malformed second file must not leave the first
-/// one written: both are read and checked before either is touched.
-///
 /// # Errors
 /// [`Error::InvalidValue`] when the file is not a JSON object, and [`Error::Io`] when it
 /// cannot be read.
@@ -118,8 +90,6 @@ mod tests {
     use super::{CONTAINER, NAME, entry};
     use crate::adapters::settings;
 
-    /// The one property the whole module exists for: what goes in comes out, and the
-    /// file that held somebody else's server still holds it, to the byte.
     #[test]
     fn what_is_written_comes_out_and_leaves_the_file_as_it_was() {
         let theirs =
@@ -136,16 +106,12 @@ mod tests {
         }
     }
 
-    /// A second install finds the declaration already there and writes nothing.
     #[test]
     fn declaring_twice_is_declaring_once() {
         let once = settings::add_member("", CONTAINER, NAME, &entry()).unwrap().unwrap();
         assert!(settings::add_member(&once, CONTAINER, NAME, &entry()).unwrap().is_none());
     }
 
-    /// The declaration names a program on the search path and never a path on the
-    /// machine that wrote it. This file is committed, and one person's home directory in
-    /// it hands every teammate a server that is not there.
     #[test]
     fn the_declaration_names_no_path_of_this_machine() {
         let written = entry().to_string();

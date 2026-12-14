@@ -21,7 +21,7 @@
   },
   "$id": "https://github.com/josh2c/nodal/blob/main/schemas/v1/port_allocation.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "One port an environment holds, under the name the recipe gave it.\n\nThe port is the identity of the row. Two environments cannot hold one port, and an\nenvironment holds one port per name.",
+  "description": "One port an environment holds, under the name the recipe gave it.",
   "properties": {
     "environment_id": {
       "$ref": "#/$defs/EnvId",

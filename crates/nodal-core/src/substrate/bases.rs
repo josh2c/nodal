@@ -1,19 +1,9 @@
 //! Getting a base: finding the warm one, or building the one that is missing.
-//!
-//! Nothing in Nodal asks a person to build a base. [`ensure`] is what `nodal new` calls
-//! before it materialises a home, and it either finds a base for the workspace
-//! fingerprint or builds one while saying so. `nodal base build` calls the same
-//! function; it exists to warm a base before it is wanted, not to be a step anybody has
-//! to remember.
-//!
-//! The key is the workspace fingerprint and the platform, so two branches whose
-//! lockfiles differ get two bases and two branches that only differ in source share
-//! one. That is the whole of the cache policy; [`super::lru`] is the whole of the
-//! eviction policy.
 
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::context::atomic::FileLock;
 use crate::fingerprint::{self, GitTreeAtCommit, TreeSource, current_platform};
 use crate::git::Git;
 use crate::lifecycle;
@@ -73,12 +63,6 @@ impl Outcome {
 
 /// The base a unit of this workspace is cloned from, built if there is not one yet.
 ///
-/// The order here is the whole of the promise this module makes about a failed build.
-/// The pin is acted on first, before a directory exists, so a host that cannot run the
-/// project's package manager is told so rather than told so twenty thousand files
-/// later. Then the failed attempts are looked at, so a clone that has already been paid
-/// for is offered back instead of being made twice.
-///
 /// # Errors
 /// [`Error::NotARepository`] when the source is not a checkout, [`Error::ToolPin`] when
 /// the project pins a package-manager version this host cannot run,
@@ -97,6 +81,12 @@ pub fn ensure(
         report(&base, &request.recipe, progress);
         return Ok(Outcome { base, fingerprint, origin: None });
     }
+    let lock_path = base_lock_path(&request.state_dir, request.project.id, &fingerprint);
+    let _guard = FileLock::acquire(&lock_path)?;
+    if let Some(base) = warm(store, request.project.id, &fingerprint, &platform)? {
+        report(&base, &request.recipe, progress);
+        return Ok(Outcome { base, fingerprint, origin: None });
+    }
     let installs = pin::installs(&request.recipe, &ThisHost, &request.source)?;
     let key = Key { fingerprint, platform, commit };
     if let Some(outcome) = carried_on(store, &key, progress)? {
@@ -105,11 +95,11 @@ pub fn ensure(
     build_one(store, request, &key, &installs, progress)
 }
 
-/// Offer the person what a failed attempt at this base left, and use it if they agree.
-///
-/// `None` when there is nothing to carry on with, or when the person would rather start
-/// again. Nothing is removed in either case: the clone a failed attempt made is still
-/// on disk, and a person who declined this offer has not asked for it to go.
+fn base_lock_path(state_dir: &Path, project: ProjectId, fp: &WorkspaceFp) -> std::path::PathBuf {
+    let short = fp.0.as_str().get(..16).unwrap_or(fp.0.as_str());
+    state_dir.join(".locks").join(format!("base-{project}-{short}.lock"))
+}
+
 fn carried_on(
     store: &mut Store,
     key: &Key,
@@ -117,10 +107,6 @@ fn carried_on(
 ) -> Result<Option<Outcome>> {
     let stopped = match stopped_at(store, key)? {
         None => return Ok(None),
-        // A row this release cannot read is named rather than passed over. Nothing can
-        // be resumed from it, so the build starts again; what it says is where the
-        // earlier attempt's work is, so that a person can look at it or remove it
-        // rather than discover the directory months later with nothing to explain it.
         Some(Attempt::Unreadable { destination, why }) => {
             progress.line(&format!(
                 "an earlier build of this base was recorded by another version of nodal \
@@ -157,7 +143,6 @@ fn carried_on(
     }))
 }
 
-/// What a failed build of this base amounts to for the invocation that found it.
 enum Attempt {
     /// Its parameters read back, so it can be carried on. Boxed, because a whole set
     /// of build parameters beside a path and a sentence is a lopsided value to move.
@@ -173,7 +158,6 @@ enum Attempt {
     },
 }
 
-/// A failed build of the base this workspace wants, and where it got to.
 struct Stopped {
     /// The run, as the journal names it.
     operation: OperationId,
@@ -185,13 +169,6 @@ struct Stopped {
     why: String,
 }
 
-/// The three fields of a build's parameters that every release has written.
-///
-/// Read on their own, and before the whole, so that a row written in a shape this
-/// release does not read can still be recognised as this workspace's. Reading only the
-/// whole would make such a row invisible: it would be passed over as somebody else's,
-/// a new build would start, and the directory the earlier attempt left would stand
-/// there with nothing to say what it was.
 #[derive(serde::Deserialize)]
 struct Recognisable {
     /// The workspace key the attempt was building for.
@@ -202,11 +179,6 @@ struct Recognisable {
     destination: std::path::PathBuf,
 }
 
-/// The newest failed build for this workspace key whose work is still on the disk.
-///
-/// Still on the disk is half of the question. A person who removed what the attempt
-/// left by hand has answered it, and being asked about a directory that is not there
-/// would be a question with no good answer.
 fn stopped_at(store: &Store, key: &Key) -> Result<Option<Attempt>> {
     for record in journal::failed(store.conn(), build::KIND)? {
         let Ok(known) = serde_json::from_value::<Recognisable>(record.params.clone()) else {
@@ -234,7 +206,6 @@ fn stopped_at(store: &Store, key: &Key) -> Result<Option<Attempt>> {
     Ok(None)
 }
 
-/// The step a failed run stopped at, and what it reported.
 fn failing_step(store: &Store, id: OperationId) -> Result<Option<(String, String)>> {
     for step in journal::steps(store.conn(), id)? {
         if step.state != journal::StepState::Applying {
@@ -252,13 +223,11 @@ fn failing_step(store: &Store, id: OperationId) -> Result<Option<(String, String
     Ok(None)
 }
 
-/// The workspace key of a checkout's HEAD, on this platform.
 fn workspace_key(git: &Git, platform: &Platform) -> Result<WorkspaceFp> {
     let entries = GitTreeAtCommit::new(git, "HEAD").entries()?;
     Ok(fingerprint::compute_workspace(&fingerprint::select(&entries), platform)?.key)
 }
 
-/// What a base is keyed by, and what its tree is put at.
 struct Key {
     /// The workspace key.
     fingerprint: WorkspaceFp,
@@ -268,11 +237,6 @@ struct Key {
     commit: CommitId,
 }
 
-/// The recorded base for a key, when there is one and its directory is still there.
-///
-/// A row whose directory has gone — a `nodal base gc` that was killed between the two
-/// halves of an eviction, or a person clearing a disk — is removed rather than
-/// returned, so the next step builds the base again instead of cloning from nothing.
 fn warm(
     store: &Store,
     project: ProjectId,
@@ -287,10 +251,6 @@ fn warm(
         bases::delete(store.conn(), base.id)?;
         return Ok(None);
     }
-    // A row is written after the mark comes off, so a marked directory under one is a
-    // build that was undone or interrupted after it committed. Nothing is cloned from
-    // it: its install or its warm build has no valid result. The row stays, because
-    // the next build resumes into exactly this directory.
     if !build::is_built(&base.path) {
         tracing::warn!(base = %base.id, path = %base.path.display(), "base is still being built");
         return Ok(None);
@@ -299,22 +259,9 @@ fn warm(
     Ok(Some(base))
 }
 
-/// Say what the base this call found actually holds.
-///
-/// A row and a directory say a build finished. They do not say a package manager ever
-/// wrote anything, and a base cloned from a release that installed one manager of three
-/// is two thirds empty with a row that calls it warm. So the tree is asked, and a part
-/// a file proves is missing is named.
-///
-/// It is named and nothing more. The base is not deleted, and nothing is rebuilt on
-/// account of it: a cold part is information a person acts on, and a create that
-/// refused here would be a refusal nothing asked for.
 fn report(base: &Base, recipe: &Recipe, progress: &Arc<dyn Reporter>) {
     let readiness = warmth::of(recipe, &base.path, warmth::Tree::Base);
     let cold = readiness.cold();
-    // The headline is the worst of the two parts. A part nothing can answer does not
-    // make a base cold — a Cargo base with every crate fetched holds no file that says
-    // so — so an unknown part is a line under the headline and not the headline itself.
     if cold.is_empty() {
         progress.line(&format!("base {id} is warm for this workspace", id = base.id));
     } else {
@@ -327,7 +274,6 @@ fn report(base: &Base, recipe: &Recipe, progress: &Arc<dyn Reporter>) {
     }
 }
 
-/// Plan and run one build, then read back the row it committed.
 fn build_one(
     store: &mut Store,
     request: &Request,
@@ -362,14 +308,6 @@ fn build_one(
     Ok(Outcome { base, fingerprint: key.fingerprint.clone(), origin: Some(origin) })
 }
 
-/// Where the new base's content comes from: the nearest base already here, or a clone
-/// when this is the project's first base on this platform.
-///
-/// The clone is of the project's remote where there is one. A project that names no
-/// remote — one that has not been pushed anywhere yet — is cloned from its own
-/// checkout instead, which is a clone and not a copy: Git carries the committed
-/// objects and builds the working tree from them, so the guarantee that no local state
-/// reaches a base is the same one, from the same mechanism.
 fn origin_for(store: &Store, request: &Request, key: &Key) -> Result<Origin> {
     let candidates: Vec<Base> = bases::list_for_project(store.conn(), request.project.id)?
         .into_iter()
@@ -385,7 +323,6 @@ fn origin_for(store: &Store, request: &Request, key: &Key) -> Result<Origin> {
     }
 }
 
-/// A path as Git takes a URL. Refused rather than mangled when it is not UTF-8.
 fn url_of(path: &Path) -> Result<String> {
     path.to_str().map(str::to_owned).ok_or_else(|| Error::InvalidValue {
         kind: "checkout path",
@@ -393,13 +330,6 @@ fn url_of(path: &Path) -> Result<String> {
     })
 }
 
-/// The base nearest to a commit, and how far away it is.
-///
-/// Distance is the size of the symmetric difference between the two commits, measured
-/// inside the candidate, because that is what decides how much of its installed state
-/// is still right. A candidate that does not have the commit yet cannot measure it and
-/// is ranked last, but is still a better start than the network: its dependencies are
-/// installed and the commit is one fetch away.
 fn nearest<'a>(candidates: &'a [Base], commit: &CommitId) -> Option<(&'a Base, Option<u32>)> {
     let mut measured: Vec<(&Base, Option<u32>)> =
         candidates.iter().map(|base| (base, distance(base, commit))).collect();
@@ -409,7 +339,6 @@ fn nearest<'a>(candidates: &'a [Base], commit: &CommitId) -> Option<(&'a Base, O
     measured.first().copied()
 }
 
-/// How far a base's commit is from another, `None` when it cannot be measured there.
 fn distance(base: &Base, commit: &CommitId) -> Option<u32> {
     let git = Git::open(&base.path).ok()?;
     if !git.has_commit(commit.as_str()).ok()? {
@@ -460,11 +389,6 @@ pub fn resolve(store: &Store, project: ProjectId, name: &str) -> Result<Base> {
 
 /// Remove one base: its directory first, then its row.
 ///
-/// A base with units on it is refused. The directory goes before the row so that a
-/// process killed between the two leaves a row pointing at nothing, which [`warm`]
-/// clears the next time the key is wanted; the other order would leave a directory
-/// nothing knows about, which nothing would ever clean up.
-///
 /// # Errors
 /// [`Error::BasePinned`] when a unit still holds the base, [`Error::Io`] when the
 /// directory could not be removed, and whatever the registry reports.
@@ -492,8 +416,6 @@ pub fn gc(
     keep: usize,
     progress: &dyn Reporter,
 ) -> Result<Vec<Base>> {
-    // The registry rows and no more: eviction is decided by age and by holds, and a
-    // sweep has no recipe to ask a tree about.
     let mut candidates: Vec<lru::Candidate> = Vec::new();
     for base in bases::list_for_project(store.conn(), project)? {
         let pins = environments::count_for_base(store.conn(), base.id)?;
@@ -502,10 +424,6 @@ pub fn gc(
     lru::evictable(&candidates, keep).into_iter().map(|id| evict(store, id, progress)).collect()
 }
 
-/// Remove a directory if it is there.
-///
-/// A base is a git checkout with its dependencies installed, so it is full of content
-/// written read-only, and evicting one uses the removal that opens what it must.
 fn remove(path: &Path) -> Result<()> {
     remove_tree(path)
 }

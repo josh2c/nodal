@@ -71,7 +71,7 @@ fn declared_record_types() -> Vec<String> {
         let source = std::fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         for line in source.lines() {
-            if let Some(rest) = line.strip_prefix("pub struct ")
+            if let Some(rest) = line.trim_start().strip_prefix("pub struct ")
                 && let Some(name) = rest.strip_suffix(" {")
             {
                 names.push(name.to_owned());

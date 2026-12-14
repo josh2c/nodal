@@ -1,6 +1,4 @@
 //! Process-wide tracing setup: one place installs the subscriber.
-//!
-//! Diagnostics go to stderr so that `--json` output on stdout stays machine-readable.
 
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -44,12 +42,6 @@ impl Verbosity {
     }
 }
 
-/// The filter directive to use: the environment overrides the flags, but an empty or
-/// blank `NODAL_LOG` is the same as not setting it.
-///
-/// `NODAL_LOG=` reaches a process as an empty value, which `EnvFilter` reads as "no
-/// directives" and which therefore silences errors as well as progress. Nothing a user
-/// can type by accident should hide an error, so blank means unset.
 fn requested_filter(from_env: Option<String>, verbosity: Verbosity) -> String {
     match from_env {
         Some(filter) if !filter.trim().is_empty() => filter,
@@ -60,7 +52,6 @@ fn requested_filter(from_env: Option<String>, verbosity: Verbosity) -> String {
 /// Install the process-wide subscriber. Call once, early, from the binary.
 ///
 /// # Errors
-///
 /// Returns [`Error::LogFilter`] if `NODAL_LOG` is set to something unparseable, and
 /// [`Error::LoggingAlreadyInitialised`] if a subscriber is already in place.
 pub fn init(verbosity: Verbosity) -> Result<()> {

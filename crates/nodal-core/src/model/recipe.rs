@@ -1,13 +1,4 @@
 //! The recipe: what `nodal.toml` says a project needs to be a working copy.
-//!
-//! The type is the contract in `docs/contracts.md`, and it is deliberately sparse:
-//! every key is optional, because a recipe is the difference between what Nodal can
-//! infer and what only a person knows. The same type carries an explicit file, an
-//! inferred proposal and the merge of the two ([`crate::recipe`]), so precedence is one
-//! field-wise rule rather than three shapes that have to be kept in step.
-//!
-//! Accessors such as [`Recipe::backend`] give the default for a key nobody set, so a
-//! caller never has to know which defaults exist.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -78,21 +69,10 @@ pub enum PackageManager {
     /// `poetry`.
     Poetry,
     /// `pip`, which installs from a `requirements.txt`.
-    ///
-    /// The one manager here that writes no lockfile. A repository whose Python half is a
-    /// `requirements.txt` and nothing else had no value to name, so a base could install
-    /// no part of it and a warm build that needed the interpreter failed. What `pip`
-    /// installs from is committed and is the file CI installs from, which is the
-    /// evidence every other value here is chosen on.
     Pip,
 }
 
 /// The dependency tree a package manager writes.
-///
-/// Two managers of one ecosystem write the same tree, so a project installs with at
-/// most one of them, and every question of the form "which half of this repository is
-/// this manager about" is this one answer. It is not a recipe key: nothing writes it
-/// down, because a manager already says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Ecosystem {
     /// `node_modules`.
@@ -104,21 +84,9 @@ pub enum Ecosystem {
 }
 
 /// Where a Python install puts its environment, when it puts it in the project.
-///
-/// One name, because three parts of the program mean the same directory by it: the base
-/// build makes it for `pip`, warmth reads it to say whether a tree is installed, and
-/// Poetry is asked whether it was told to use it.
 pub const VENV: &str = ".venv";
 
 /// Whether Poetry keeps the environment it installs inside the project directory.
-///
-/// A fact about one project and not about the manager, which is why it is carried rather
-/// than assumed ([`PackageManager::install_output`]). `poetry.toml` decides it, and the
-/// reading lives with the other readings of a working copy
-/// ([`crate::substrate::pin::venv_of`]).
-///
-/// A named pair rather than a `bool`, so that a caller cannot hand the table the wrong
-/// one of two booleans and so that Poetry's own default has a name in the source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Venv {
     /// `poetry.toml` sets `virtualenvs.in-project`, so the environment is in the tree
@@ -137,10 +105,6 @@ impl Ecosystem {
     pub const ALL: &'static [Self] = &[Self::Node, Self::Rust, Self::Python];
 
     /// The committed files that say a repository has this ecosystem in it.
-    ///
-    /// A manifest and not a lockfile: the question these answer is "is there a half of
-    /// this repository here", which a repository answers whether or not it pins its
-    /// dependencies. A table, because it is a list of names and nothing else.
     #[must_use]
     pub const fn manifests(self) -> &'static [&'static str] {
         match self {
@@ -173,38 +137,15 @@ impl PackageManager {
     }
 
     /// Whether this manager runs the scripts a `package.json` declares.
-    ///
-    /// A repository with a Node manager and a Cargo manager has two script vocabularies
-    /// in it, and a name out of `package.json` has to be run by the manager that reads
-    /// that file.
     #[must_use]
     pub const fn runs_package_json_scripts(self) -> bool {
         matches!(self.ecosystem(), Ecosystem::Node)
     }
 
     /// Where this manager writes what it installs, inside the tree.
-    ///
-    /// `None` for a manager that writes nothing there: Cargo's download cache is in the
-    /// Cargo home, shared by every base on the host, and no copy of the tree carries it;
-    /// Poetry's environment is outside the tree unless the project moved it.
-    ///
-    /// One table, read by three questions that must not answer differently: whether a
-    /// copy is warm ([`crate::substrate::warmth`]), whether a home will ever receive
-    /// what the base installed ([`crate::substrate::pin`]), and which path a report
-    /// names when it says an install is missing.
-    ///
-    /// Poetry is why this takes an argument. Where it writes is a reading of the
-    /// project's `poetry.toml` and not a fact about the manager, and a table that
-    /// answered `.venv` for it regardless was true for the warmth question only because
-    /// that question gated Poetry a second time on its own. The siting question had no
-    /// such gate, so it moved Poetry's install into every home on the strength of a
-    /// directory Poetry was never going to write. The fact is carried in instead, so one
-    /// table answers both and neither caller needs a rule of its own.
     #[must_use]
     pub const fn install_output(self, venv: Venv) -> Option<&'static str> {
         match self {
-            // Poetry first: it is the one manager of its ecosystem whose answer is the
-            // project's to give, and the ecosystem arm below would answer for it.
             Self::Poetry => match venv {
                 Venv::InProject => Some(VENV),
                 Venv::Outside => None,
@@ -219,16 +160,6 @@ impl PackageManager {
 
     /// The committed files this manager installs from and must never change, most
     /// specific first.
-    ///
-    /// A lockfile for every manager that writes one; `requirements.txt` for `pip`,
-    /// which installs from the file it is handed and writes nothing back. A base build
-    /// installs frozen when the project carries one of these
-    /// ([`crate::substrate::build::install_argv`]), and inference proposes the manager
-    /// when one is there (`crate::recipe::infer::package_manager`): one table, so the
-    /// file that names a manager is the file its install is held to.
-    ///
-    /// Bun has written `bun.lock` since 1.2 and `bun.lockb` before that, and a
-    /// repository carries one or the other.
     #[must_use]
     pub const fn lockfiles(self) -> &'static [&'static str] {
         match self {
@@ -244,9 +175,6 @@ impl PackageManager {
     }
 
     /// The file a lockfile of this manager has to agree with.
-    ///
-    /// Named in a refusal: a frozen install that fails because the two disagree tells
-    /// the person which file to fix, and the fix is in the project and never in a unit.
     #[must_use]
     pub const fn manifest(self) -> &'static str {
         match self {
@@ -259,12 +187,6 @@ impl PackageManager {
 
     /// What this manager writes when a frozen install finds the lockfile disagreeing
     /// with the manifest. Empty for a manager that has no frozen form.
-    ///
-    /// The tool's own words, so that a refusal can be told from every other failure an
-    /// install has: a registry that is down or a package that will not build exits
-    /// non-zero too, and neither is fixed by editing the lockfile. Each phrase was read
-    /// off the tool named. `uv sync --frozen` installs from the lockfile without
-    /// comparing it, so `uv` never says this, and `poetry install` has no frozen form.
     #[must_use]
     pub const fn lockfile_disagrees(self) -> &'static [&'static str] {
         match self {
@@ -296,12 +218,6 @@ impl PackageManager {
 }
 
 /// Which of a recipe's `[hooks]` commands this is.
-///
-/// The keys of that table, as a type. It is here and not with the module that runs the
-/// hooks, because it is what a recipe writes: `Hooks` holds the six commands and this
-/// names them, so the table and its keys are one piece of plain data with no IO
-/// (`docs/code-structure.md`). `crate::lifecycle::hooks` re-exports it, because that is
-/// the module that acts on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
@@ -363,21 +279,6 @@ impl core::fmt::Display for Phase {
     }
 }
 
-/// Read the `package_manager` key in either spelling a recipe may write it in.
-///
-/// Reading only. A list writes itself, so the key always comes out as a list and the
-/// two spellings exist on the way in and nowhere else.
-///
-/// **Why a visitor and not an untagged enum.** An untagged enum answers a value it
-/// cannot read with the name of its own type: a word this list does not hold made `data
-/// did not match any variant of untagged enum OneOrMany`, which names neither the key,
-/// nor the word that was wrong, nor the words that are right. A person reading that has
-/// to read this program's source to fix their own file.
-///
-/// The visitor below reads the two shapes and hands each word to
-/// [`PackageManager`]'s own reader, which holds the list of managers already. So the
-/// failure names the line, the column, the word and every word that is accepted, and
-/// the list of managers is written once: in the enum.
 mod written {
     use std::fmt;
 
@@ -386,7 +287,6 @@ mod written {
 
     use super::PackageManager;
 
-    /// The two shapes a recipe file may hold: one word, or a list of them.
     struct OneOrMany;
 
     impl<'de> Visitor<'de> for OneOrMany {
@@ -415,11 +315,6 @@ mod written {
         input.deserialize_any(OneOrMany)
     }
 
-    /// What the published schema says the key accepts.
-    ///
-    /// Written here rather than derived from the reading type above, so that the schema
-    /// describes the shape a recipe file may hold and names nothing of this program's
-    /// own.
     pub(super) fn schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         let manager = generator.subschema_for::<PackageManager>();
         let value = serde_json::json!({
@@ -524,10 +419,6 @@ pub struct Services {
 }
 
 /// The environment variables a unit's home needs.
-///
-/// A name belongs to exactly one of these lists. `generated` is what Nodal writes per
-/// unit; `secrets` is what a secret source supplies and what is never written into a
-/// manifest, bundle or log; `required_local` is what a person had to say.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Env {
@@ -538,11 +429,6 @@ pub struct Env {
     /// Names whose values come from a secret source.
     pub secrets: Vec<EnvName>,
     /// The stand-in a generated name takes when no adapter answers it.
-    ///
-    /// The value is a template. Nodal fills `{slug}` with the unit's handle and
-    /// `{port}` with a port derived from the project's block and that handle. A name
-    /// with no entry here takes the stand-in its own shape asks for
-    /// ([`crate::env::stand_in`]). A name outside `generated` is ignored.
     pub stand_in: BTreeMap<EnvName, String>,
 }
 
@@ -596,9 +482,6 @@ pub struct Reclaim {
 }
 
 /// How long a unit's write lock survives with nobody entering its home.
-///
-/// Named for the policy rather than the thing, because [`crate::model::Lock`] is the
-/// hold itself and a recipe holds no locks.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct LockPolicy {
@@ -613,10 +496,6 @@ pub struct Recipe {
     /// Where commands run.
     pub backend: Option<Backend>,
     /// Every package manager the project installs with, the primary first.
-    ///
-    /// Written as one name or as a list of them. A repository of more than one
-    /// ecosystem has more than one, and a base installs each of them in this order.
-    /// The first is the primary: the one a bare script name resolves against.
     #[serde(deserialize_with = "written::deserialize")]
     #[schemars(schema_with = "written::schema")]
     pub package_manager: Vec<PackageManager>,

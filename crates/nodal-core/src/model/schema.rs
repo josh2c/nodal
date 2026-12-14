@@ -1,12 +1,4 @@
 //! The JSON schema catalogue: one document per record type, versioned as a set.
-//!
-//! The schemas in `schemas/` are generated from these types and committed, and CI
-//! regenerates them and fails on a diff. That is what makes the model a contract: a
-//! field cannot change shape without the change showing up in review as a schema diff.
-//!
-//! Versioning is by directory, not per file. [`SCHEMA_VERSION`] is bumped when a change
-//! would break a reader of the previous set, and the previous directory stays where it
-//! is so old bundles remain readable.
 
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
@@ -53,7 +45,6 @@ impl SchemaDoc {
     }
 }
 
-/// Generate the schema for one type, with the identity keywords filled in.
 fn document<T: JsonSchema>(name: &'static str) -> SchemaDoc {
     let mut schema = SchemaSettings::draft2020_12().into_generator().into_root_schema_for::<T>();
     schema.insert(
@@ -64,9 +55,6 @@ fn document<T: JsonSchema>(name: &'static str) -> SchemaDoc {
 }
 
 /// Every type the schema set publishes, in the order of the data model.
-///
-/// The list is the whole of the export: adding a type here is the only step needed to
-/// publish it, and CI's diff then requires the generated file to be committed.
 #[must_use]
 pub fn catalog() -> Vec<SchemaDoc> {
     vec![

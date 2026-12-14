@@ -19,7 +19,7 @@
       "type": "string"
     },
     "Missing": {
-      "description": "A declared name that activation could not fill.\n\nA missing name is a line of a report, never a failure: a working copy of a project\nwhose mail credential is absent still runs everything that does not send mail.",
+      "description": "A declared name that activation could not fill.",
       "properties": {
         "name": {
           "$ref": "#/$defs/EnvName",
@@ -37,7 +37,7 @@
       "type": "object"
     },
     "Origin": {
-      "description": "Who supplied an environment variable's value.\n\nThe order of the variants is the order the resolver tries: a name a unit generated\nfor itself beats the same name in a machine-wide file, because a generated value is\nbound to resources only this unit has.",
+      "description": "Who supplied an environment variable's value.",
       "oneOf": [
         {
           "const": "identity",
@@ -56,7 +56,7 @@
         },
         {
           "const": "stand_in",
-          "description": "Nodal itself, for a name under `env.generated` that no adapter answered.\n\nA stand-in is a value of the shape the name asks for, derived from the unit's\nhandle and the project's port block. It lets a step that only reads the name\nrun. It points at no service. An adapter that produces the name replaces it.",
+          "description": "Nodal itself, for a name under `env.generated` that no adapter answered.",
           "type": "string"
         }
       ]
@@ -118,7 +118,7 @@
     "binary_version": {
       "$ref": "#/$defs/Version",
       "default": "0",
-      "description": "The version of the Nodal that made this home.\n\nA home outlives the release that made it, and a home made by a release that\nwrote a different manifest, a different `.nodal/env` or a different exclusion\ntable is the first thing to know about when it behaves unlike a fresh one.\nDefaulted for a file written before a home recorded it, which reads as the\nversion before there were any."
+      "description": "The version of the Nodal that made this home."
     },
     "env": {
       "additionalProperties": false,

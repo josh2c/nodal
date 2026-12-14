@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use nodal_core::env::files;
-use nodal_core::env::secrets::{MachineSecrets, SecretSource, UnitGenerated};
+use nodal_core::env::secrets::MachineSecrets;
 use nodal_core::env::{self, Produced};
 use nodal_core::model::{
     BranchName, EnvId, EnvName, EnvState, Environment, HostName, Manifest, Origin, Ports, Project,
@@ -125,16 +125,16 @@ fn activate(machine: &[(&str, &str)], generated: &[(&str, &str)]) -> Activated {
     let secrets_file = root.join("secrets.env");
     write_owner_only(&secrets_file, machine);
     let machine_source = MachineSecrets::open(&secrets_file).expect("an owner-only file");
-    let unit_source = UnitGenerated::new(values(generated));
-    let sources: [&dyn SecretSource; 2] = [&unit_source, &machine_source];
+    let mut produced_map = values(PRODUCED);
+    produced_map.extend(values(generated));
 
     let (unit, environment, project) = (unit(), environment(&home), project(root));
     let activation = env::resolve(
         (&unit, &environment, &project),
         &recipe,
-        &Produced::new(values(PRODUCED)),
+        &Produced::new(produced_map),
         None,
-        &sources,
+        &machine_source,
     )
     .expect("activation reads its sources");
     let manifest = activation.manifest(&unit, &environment, &project);

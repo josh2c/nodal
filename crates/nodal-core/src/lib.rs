@@ -1,12 +1,10 @@
 //! Core library for Nodal.
-//!
-//! Every behaviour lives here; the `nodal` binary only parses arguments and prints
-//! (`docs/code-structure.md`). This file re-exports module facades and holds no logic.
 
 pub mod adapters;
 pub mod ask;
 pub mod context;
 pub mod doctor;
+pub mod engine;
 pub mod env;
 pub mod error;
 pub mod fingerprint;

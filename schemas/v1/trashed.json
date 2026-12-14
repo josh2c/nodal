@@ -7,7 +7,7 @@
       "type": "string"
     },
     "Outside": {
-      "description": "One repository outside a home that held a copy of the home's commits.\n\nRead once, when the home is trashed, and never read again as evidence: `gc` proves a\ncopy by asking the repositories on this disk again, not by believing this row. What\nthis carries is the name of what the verdict rested on, so that a sweep which finds\nthe copy gone can say which copy that was.",
+      "description": "One repository outside a home that held a copy of the home's commits.",
       "properties": {
         "commits": {
           "description": "How many of the home's commits it covered. Exact.",
@@ -41,7 +41,7 @@
       "type": "string"
     },
     "Rested": {
-      "description": "What a reclaim's uniqueness check decided about the home it trashed.\n\nThree answers and not two, because \"nothing was written down\" is a third fact and\nreading it as either of the others would be a claim this machine did not make.",
+      "description": "What a reclaim's uniqueness check decided about the home it trashed.",
       "oneOf": [
         {
           "description": "The row says nothing, which is what a row an older Nodal wrote says. `gc` reads\nthe home again and believes only what that reading shows it.",
@@ -57,7 +57,7 @@
           "type": "object"
         },
         {
-          "description": "The check found nothing that existed only in the home. `copies` names the\nrepositories and refs that held the commits it did not refuse over.\n\nIt is empty for two homes. One had no commit of its own to hold. The other was\nheld by the project's own checkout alone: the checkout's refs are the denominator\nevery disposition is drawn from, so a commit one of them reaches is the project's\nhistory rather than this unit's work, and the check names no copy outside the home\nfor it. An empty list is therefore not a claim that nothing held the commits.\n\nIt is a record and never permission. A [`crate::lifecycle::kernel::Proof`] is what one\nreading proved and only [`crate::lifecycle::kernel::judge`] makes one; this is what\nwas written down, and `nodal gc` asks the kernel again rather than reading this as\npermission. Nothing turns a row back into a proof.",
+          "description": "The check found nothing that existed only in the home. `copies` names the\nrepositories and refs that held the commits it did not refuse over.",
           "properties": {
             "copies": {
               "description": "What held them, one entry per repository.",
@@ -136,7 +136,7 @@
     },
     "pruned_bytes": {
       "default": 0,
-      "description": "What the prune dropped from the copy on its way in: the build output and the\ninstalled dependencies the home was keeping warm, in bytes.\n\nZero is the honest answer for a home that held none, for one an ignore rule\ncovered none of, and for a row written before Nodal pruned anything at all.\nDefaulted on the way in for that last case: a journalled reclaim from an older\nNodal has no such field and still has to be rebuilt and finished.",
+      "description": "What the prune dropped from the copy on its way in: the build output and the\ninstalled dependencies the home was keeping warm, in bytes.",
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
@@ -146,7 +146,7 @@
       "default": {
         "kind": "unrecorded"
       },
-      "description": "What the uniqueness check decided, and what it rested on.\n\nDefaulted on the way in: a row written before this field says nothing, which is\n[`Rested::Unrecorded`] and not a claim that the home was safe."
+      "description": "What the uniqueness check decided, and what it rested on."
     },
     "slug": {
       "$ref": "#/$defs/Slug",

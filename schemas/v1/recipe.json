@@ -230,7 +230,7 @@
     },
     "Env": {
       "additionalProperties": false,
-      "description": "The environment variables a unit's home needs.\n\nA name belongs to exactly one of these lists. `generated` is what Nodal writes per\nunit; `secrets` is what a secret source supplies and what is never written into a\nmanifest, bundle or log; `required_local` is what a person had to say.",
+      "description": "The environment variables a unit's home needs.",
       "properties": {
         "generated": {
           "default": [],
@@ -259,7 +259,7 @@
         "stand_in": {
           "additionalProperties": false,
           "default": {},
-          "description": "The stand-in a generated name takes when no adapter answers it.\n\nThe value is a template. Nodal fills `{slug}` with the unit's handle and\n`{port}` with a port derived from the project's block and that handle. A name\nwith no entry here takes the stand-in its own shape asks for\n([`crate::env::stand_in`]). A name outside `generated` is ignored.",
+          "description": "The stand-in a generated name takes when no adapter answers it.",
           "patternProperties": {
             "^[A-Z_][A-Z0-9_]*$": {
               "type": "string"
@@ -357,7 +357,7 @@
     },
     "LockPolicy": {
       "additionalProperties": false,
-      "description": "How long a unit's write lock survives with nobody entering its home.\n\nNamed for the policy rather than the thing, because [`crate::model::Lock`] is the\nhold itself and a recipe holds no locks.",
+      "description": "How long a unit's write lock survives with nobody entering its home.",
       "properties": {
         "idle_hours": {
           "default": null,
@@ -442,7 +442,7 @@
         },
         {
           "const": "pip",
-          "description": "`pip`, which installs from a `requirements.txt`.\n\nThe one manager here that writes no lockfile. A repository whose Python half is a\n`requirements.txt` and nothing else had no value to name, so a base could install\nno part of it and a warm build that needed the interpreter failed. What `pip`\ninstalls from is committed and is the file CI installs from, which is the\nevidence every other value here is chosen on.",
+          "description": "`pip`, which installs from a `requirements.txt`.",
           "type": "string"
         }
       ]
@@ -646,7 +646,7 @@
         }
       ],
       "default": [],
-      "description": "Every package manager the project installs with, the primary first.\n\nWritten as one name or as a list of them. A repository of more than one\necosystem has more than one, and a base installs each of them in this order.\nThe first is the primary: the one a bare script name resolves against."
+      "description": "Every package manager the project installs with, the primary first."
     },
     "package_manager_pin": {
       "anyOf": [

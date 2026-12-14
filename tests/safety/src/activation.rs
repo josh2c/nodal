@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use nodal_core::env::secrets::{MachineSecrets, SecretSource, UnitGenerated};
+use nodal_core::env::secrets::MachineSecrets;
 use nodal_core::env::{self, Produced, StandIns, files};
 use nodal_core::model::{EnvName, Environment, Project, Recipe, Unit};
 
@@ -67,15 +67,13 @@ pub fn write(
     subject: (&Unit, &Environment, &Project),
 ) {
     let machine = MachineSecrets::open(secrets_file).expect("the secrets file is readable");
-    let unit_generated = UnitGenerated::default();
-    let sources: [&dyn SecretSource; 2] = [&unit_generated, &machine];
 
     let activation = env::resolve(
         subject,
         recipe,
         &Produced::new(generated.produced),
         generated.stand_ins,
-        &sources,
+        &machine,
     )
     .expect("the environment resolves");
     let (unit, environment, project) = subject;

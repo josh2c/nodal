@@ -1,7 +1,4 @@
 //! The clap tree: global options that every command shares, and dispatch.
-//!
-//! Subcommands from the CLI surface in `docs/contracts.md` are added here by the task
-//! that implements each one, one file per command under `commands/`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -128,7 +125,6 @@ impl Cli {
     /// Run the parsed command.
     ///
     /// # Errors
-    ///
     /// Propagates whatever the invoked command returns from `nodal-core`.
     pub fn dispatch(&self) -> nodal_core::Result<ExitCode> {
         match &self.command {
@@ -163,24 +159,6 @@ impl Cli {
         }
     }
 
-    /// A bare `nodal` is `nodal ls`, and the help where there is nothing to read.
-    ///
-    /// The list is what a person wants from the word on its own once they have units. A
-    /// project that has been set up and has no units yet still gets the list, empty,
-    /// because that person has started and the answer to "what is here" is "nothing
-    /// yet" rather than a page of help.
-    ///
-    /// A repository Nodal has never seen gets the verdict on its worktrees, and gets it
-    /// without anything being written. That is the first thing most people who ever run
-    /// this command will see, and it is a reading of what Git already holds: a table of
-    /// the other checkouts of the repository they are standing in, what each is for,
-    /// which are finished, and which hold the only copy of something. A directory that
-    /// is not even a repository gets the surface instead of an error: that person has
-    /// not started.
-    ///
-    /// # Errors
-    ///
-    /// Whatever the registry or Git reported.
     fn bare(&self) -> nodal_core::Result<ExitCode> {
         let command = Ls::default();
         let store = self.registry_if_present()?;
@@ -202,74 +180,38 @@ impl Cli {
         }
     }
 
-    /// The registry this invocation works on, with every interrupted operation dealt
-    /// with before the command runs.
-    ///
-    /// This is the preamble: a `nodal` killed between two steps left work behind, and
-    /// the next `nodal` is what finishes or undoes it. What was done is printed on
-    /// standard error rather than standard output, so a command's `--json` answer stays
-    /// one document.
-    ///
-    /// Every command that reads or writes the registry goes through here, and only
-    /// those do. `init` writes a file into a project Nodal may never have heard of, and
-    /// `env` reads a home's own files, so neither creates a registry as a side effect of
-    /// being run.
-    ///
-    /// # Errors
-    ///
-    /// [`nodal_core::Error::NoHomeDirectory`] when no override and no home directory
-    /// say where the registry belongs, and whatever opening or reading it reported.
-    /// The registry, when this machine already has one, and **no registry when it does
-    /// not**.
-    ///
-    /// This is what makes the first `nodal` a person ever types write nothing at all.
-    /// The list is the one command that has an answer for a directory Nodal holds no
-    /// row about — the verdict on the checkout's worktrees — and reaching that answer
-    /// by first creating a registry to find out there is nothing in it would make the
-    /// command's own promise false. A machine with no registry has no projects, so the
-    /// answer is the same one an empty registry would have given, and the file is not
-    /// made.
-    ///
-    /// Only the two reading commands that have such an answer use this. Everything that
-    /// records anything goes through [`Self::registry`], which makes the file.
-    ///
-    /// # Errors
-    ///
-    /// [`nodal_core::Error::NoHomeDirectory`] when nothing says where the registry
-    /// belongs, and whatever opening or reading an existing one reported.
+    pub(crate) fn store_path(&self) -> nodal_core::Result<PathBuf> {
+        match &self.store {
+            Some(chosen) => Ok(chosen.clone()),
+            None => home::registry(),
+        }
+    }
+
+    pub(crate) fn initialize_store(store: &mut Store) -> nodal_core::Result<()> {
+        backfill(store)?;
+        report(&lifecycle::resolve(store, &ops::rebuilders())?);
+        Ok(())
+    }
+
     pub(crate) fn registry_if_present(&self) -> nodal_core::Result<Option<Store>> {
-        let path = match &self.store {
-            Some(chosen) => chosen.clone(),
-            None => home::registry()?,
-        };
+        let path = self.store_path()?;
         if !path.exists() {
             tracing::debug!(path = %path.display(), "no registry on this machine; nothing is made");
             return Ok(None);
         }
         let mut store = Store::open(path)?;
-        backfill(&mut store)?;
-        report(&lifecycle::resolve(&mut store, &ops::rebuilders())?);
+        Self::initialize_store(&mut store)?;
         Ok(Some(store))
     }
 
     pub(crate) fn registry(&self) -> nodal_core::Result<Store> {
-        let path = match &self.store {
-            Some(chosen) => chosen.clone(),
-            None => home::registry()?,
-        };
+        let path = self.store_path()?;
         let mut store = Store::open(path)?;
-        backfill(&mut store)?;
-        report(&lifecycle::resolve(&mut store, &ops::rebuilders())?);
+        Self::initialize_store(&mut store)?;
         Ok(store)
     }
 }
 
-/// Run the half of a migration that is not SQL, on the open that crossed it.
-///
-/// Migration 9 gives each project row the repository it is a clone of, and that is read
-/// from the checkout's `origin` rather than from the registry
-/// (`ops::new::backfill_remotes`). It runs once per machine and says nothing when there
-/// was nothing to fill in.
 fn backfill(store: &mut Store) -> nodal_core::Result<()> {
     if !store.upgraded_past(ops::new::REMOTE_VERSION) {
         return Ok(());
@@ -281,7 +223,6 @@ fn backfill(store: &mut Store) -> nodal_core::Result<()> {
     Ok(())
 }
 
-/// Say what became of every operation an earlier run did not finish.
 fn report(resolutions: &[Resolution]) {
     for resolution in resolutions {
         eprintln!("nodal: {resolution}");

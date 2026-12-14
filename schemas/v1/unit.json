@@ -95,7 +95,7 @@
           "type": "null"
         }
       ],
-      "description": "The commit the unit forked from, when it was recorded.\n\nWritten once, by the create, and never updated: a unit forks once. It is the\ncommit the person's own checkout was at, or the one `--from` named.\n\n`None` means not recorded, which is every unit made before the column existed.\nIt never means a unit forked from nothing. A reader that needs a fork point and\nfinds `None` falls back to the merge base it used before, and says which of the\ntwo it is reporting."
+      "description": "The commit the unit forked from, when it was recorded."
     },
     "branch": {
       "$ref": "#/$defs/BranchName",

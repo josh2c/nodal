@@ -1,66 +1,8 @@
 //! Attribution: what is running on this machine, and which unit it belongs to.
-//!
-//! Two units of one project run at the same time, on one host, out of two homes. A port
-//! is bound, a container is up, a dev server is burning a core. The question a person
-//! asks is not "what is running" — `ps` answers that — but "which of my units is that".
-//!
-//! Nothing reports the answer. Nodal reads it, from four signals, and each signal says
-//! how sure it is:
-//!
-//! | signal | reads | confidence |
-//! |---|---|---|
-//! | [`process_env`] | `NODAL_ID` in a process's environment | certain |
-//! | [`cwd`] | the directory a process stands in | probable |
-//! | [`docker`] | a container's labels, then the home it mounts | certain by label, probable by mount |
-//! | [`listeners`] | a bound port that the registry granted to a home | probable |
-//!
-//! The two levels are the whole of the vocabulary, and the difference between them is
-//! not a matter of degree. A process carrying `NODAL_ID` was started from that home's
-//! environment: the variable is the home's own, written by Nodal, and nothing else puts
-//! it there. Everything else is inference from a coincidence that is usually true — a
-//! terminal that stands in a home is usually working on it, a container that mounts a
-//! home is usually its, a granted port that is bound is usually bound by its grantee —
-//! and a person reading a row needs to know which of the two they are looking at before
-//! they act on it. So the level is a column, not a footnote.
-//!
-//! The level is also what a teardown acts on. `nodal reclaim` and `nodal gc` signal the
-//! certain level and report the probable one ([`Standing`]). A process carrying
-//! `NODAL_ID` was started from the home. A process that only stands in the home may be
-//! a tmux pane, an editor server over SSH, or a teammate's shell, and Nodal never
-//! signals one of those.
-//!
-//! A signal that cannot run returns a note instead of an error ([`Reading`]). A machine
-//! with no Docker daemon, and a host whose process table Nodal cannot read, both still
-//! answer with everything the other signals see. A signal that ran over part of what it
-//! reads says which part the host refused ([`withheld`]). `nodal ps` prints the notes
-//! under the table, so an empty answer is never mistaken for a quiet machine.
-//!
-//! Every signal is pure over a [`Scope`], which is the registry's part of the answer:
-//! the homes on this host, their units and the ports they were granted. Reading the
-//! registry happens once, in [`ps`](crate::runtime::ps), so a signal is a function of
-//! its inputs and a test gives it a scope rather than a machine.
-//!
-//! ## One name per path
-//!
-//! Two of the four signals answer with a path: `/proc/<pid>/cwd` is a link, so reading
-//! it gives the directory with every link on the way to it already followed, and Docker
-//! resolves a mount before it prints one. A registry row holds the path whoever created
-//! the home used, which nothing resolved. On a host whose temporary directory is a link
-//! — macOS names `/var/folders` and means `/private/var/folders` — one home therefore
-//! arrives under two names, and `starts_with` between them is false: the dev server in
-//! the home gets no row at all.
-//!
-//! So a path is resolved once, at the edge: every home root on the way into [`Scope`],
-//! and every path handed to [`Scope::at`] or [`Scope::containing`] on the way in from a
-//! signal. Past that edge every path here is the name the filesystem itself uses. The
-//! resolver is [`paths::resolve`](crate::paths::resolve), which is the one
-//! place in Nodal a path is normalised before it is compared with another; attribution
-//! does not have a rule of its own about this.
 
-pub mod cwd;
-pub mod docker;
-pub mod listeners;
-pub mod process_env;
+mod signals;
+
+pub use crate::runtime::attribute::signals::{cwd, docker, listeners, process_env};
 
 use std::path::{Path, PathBuf};
 
@@ -86,9 +28,6 @@ pub struct Home {
 }
 
 /// Every home a signal may attribute something to.
-///
-/// Every root here is resolved. Nothing in this type is the name a registry row happened
-/// to hold for a home; it is the name the filesystem uses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Scope {
     /// The homes, in the order the registry gave them.
@@ -97,10 +36,6 @@ pub struct Scope {
 
 impl Scope {
     /// A scope over these homes, each root resolved.
-    ///
-    /// This is the edge the registry's answer comes in at. A row holds the path whoever
-    /// created the home used; a signal answers with the path the operating system gives
-    /// back, which has every link on it followed.
     #[must_use]
     pub fn new(homes: Vec<Home>) -> Self {
         let homes = homes
@@ -111,9 +46,6 @@ impl Scope {
     }
 
     /// The home at exactly this path.
-    ///
-    /// The path is resolved first: `NODAL_ROOT` is the home's own name for itself,
-    /// written when the home was created and never resolved.
     #[must_use]
     pub fn at(&self, root: &Path) -> Option<&Home> {
         let root = paths::resolve(root);
@@ -129,13 +61,6 @@ impl Scope {
     }
 
     /// The home a path is inside, or `None` when it is inside none.
-    ///
-    /// The deepest match wins, so a home inside another home — which the placement guard
-    /// refuses, but an adopted directory can still produce — attributes to the inner
-    /// one, which is the more specific answer.
-    ///
-    /// The path is resolved first, so that a signal which followed every link and a
-    /// registry row which followed none cannot name one home two ways.
     #[must_use]
     pub fn containing(&self, path: &Path) -> Option<&Home> {
         let path = paths::resolve(path);
@@ -156,9 +81,6 @@ impl Scope {
 }
 
 /// How sure a row is.
-///
-/// Two levels, and no third: either the thing said which unit it belongs to, or Nodal
-/// inferred it from where the thing is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Confidence {
@@ -180,17 +102,9 @@ impl Confidence {
 }
 
 /// The sentence a report uses for a process at the probable level.
-///
-/// One string, because a reclaim's report and a sweep's report make the same claim
-/// about the same kind of process, and a person who has read one has read the other.
 pub const NOT_SIGNALLED: &str = "standing in the home; not signalled";
 
 /// A process that only stands in a home, which is the probable level of one signal.
-///
-/// This is the level nothing is ever signalled at. A tmux pane, an editor server over
-/// SSH and a teammate's shell all reach a home the same way — they stand in it — and
-/// none of the three says which unit it is working on. So a teardown reports one of
-/// these by name and process, and leaves it running.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Standing {
     /// Its process identifier, which is what a person acts on.
@@ -199,12 +113,6 @@ pub struct Standing {
     pub command: Option<String>,
     /// What it holds inside the home, when it holds something beside standing in it: the
     /// hold and the path, as `writing /…/data/dev.sqlite`.
-    ///
-    /// `None` for the process that is simply standing in the home, which is the row this
-    /// type was named for and which reads exactly as it always has. A row that carries a
-    /// path is one a working directory would never have found, so the path is the whole
-    /// of the reason it is being named and a refusal that left it out would be telling a
-    /// person to go and look for a process in a directory it is not in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holding: Option<String>,
 }
@@ -362,13 +270,6 @@ impl Note {
 }
 
 /// What a host refuses to show about a process this account may not read.
-///
-/// Two hosts, one fact, two sentences, because the cause differs and a person reading the
-/// note is being told what to do about it. On macOS the kernel refuses a process of
-/// another account outright. On Linux the directory is there whichever account owns the
-/// process, and what is refused is its contents: another account's process, and this
-/// account's own process running a binary the kernel marks undumpable, which is what a
-/// setuid program becomes.
 pub const ANOTHER_ACCOUNT: &str = if cfg!(target_os = "macos") {
     "macos does not show the variables or the directory of a process of another account"
 } else {
@@ -381,10 +282,6 @@ pub const RESTRICTED: &str =
 
 /// The notes a process scan gives for what the host refused to show: one note for each
 /// signal a cause stopped, and none where nothing was refused.
-///
-/// A process of another account hides both its variables and its directory. A restricted
-/// binary hides its variables only, and is still found by its directory. The notes carry
-/// no count: the count changes from one reading to the next, and the cause does not.
 #[must_use]
 pub fn withheld(running: &[Running]) -> Vec<Note> {
     let any = |kind| running.iter().any(|process| process.withheld == Some(kind));
@@ -422,18 +319,14 @@ impl Reading {
 }
 
 /// One signal: a thing this machine can be read for, and what it says about a scope.
-///
-/// A signal never fails. What it cannot do it reports as a note, because a machine with
-/// no Docker daemon is a machine a person still wants an answer about.
 pub trait Attributor {
-    /// Which signal this is.
+    /// Signal source kind.
     fn source(&self) -> Source;
 
-    /// What this signal says about the homes in `scope`.
+    /// Read this signal across `scope`.
     fn read(&self, scope: &Scope) -> Reading;
 }
 
-/// A row about a process, which three of the four signals produce in the same shape.
 fn process_row(
     home: &Home,
     pid: u32,
@@ -519,11 +412,6 @@ mod tests {
         assert_eq!(found.root, PathBuf::from("/homes/worker-import/inner"));
     }
 
-    /// The macOS condition, made on any host.
-    ///
-    /// On macOS a home under the temporary directory is created at `/var/folders/…` and
-    /// is `/private/var/folders/…`; the registry keeps the first name and `/proc`, or
-    /// Docker, answers with the second. Both names must reach one home.
     #[test]
     fn a_home_named_through_a_link_is_the_same_home() {
         let directory = tempfile::TempDir::new().unwrap();
@@ -532,15 +420,12 @@ mod tests {
         let link = directory.path().join("by-another-name");
         std::os::unix::fs::symlink(&real, &link).unwrap();
 
-        // The row holds the linked name, which is the name the home was created under.
         let linked = link.to_str().unwrap();
         let scope = Scope::new(vec![super::fixture::home(UNIT, "worker-import", linked, 41_230)]);
 
-        // A signal answers with the resolved name, and still means this home.
         let standing = scope.containing(&real.join("apps").join("web")).unwrap();
         assert_eq!(standing.unit, UnitId::parse(UNIT).unwrap());
 
-        // `NODAL_ROOT` carries the linked name, and still names this home.
         assert!(scope.at(&link).is_some(), "the home cannot find itself by its own name");
         assert!(scope.at(&real).is_some(), "the home cannot be found by its resolved name");
     }

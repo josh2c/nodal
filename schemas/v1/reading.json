@@ -1,7 +1,7 @@
 {
   "$defs": {
     "Answered": {
-      "description": "Whether a store answered the question it was asked.\n\nThree answers and not two, because \"it was not asked\" is not \"it said nothing\". A\nstore is skipped once every commit is accounted for, which is a reading that finished\nearly rather than a reading that failed, and a record that folded the two together\nwould report a healthy machine as a broken one.",
+      "description": "Whether a store answered the question it was asked.",
       "oneOf": [
         {
           "const": "yes",

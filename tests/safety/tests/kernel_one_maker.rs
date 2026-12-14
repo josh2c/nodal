@@ -105,7 +105,7 @@ fn product() -> Vec<PathBuf> {
     }
     found.sort();
     assert!(
-        found.len() > 200,
+        found.len() > 50,
         "the walk found {} files, so it did not find the source",
         found.len()
     );

@@ -20,7 +20,7 @@ use std::sync::Barrier;
 
 use nodal_core::error::Error;
 use nodal_core::model::{
-    BranchName, Digest, EnvId, EnvState, Environment, HostName, PortName, Ports, Project,
+    BranchName, Digest, EnvId, EnvState, Environment, HostName, Lease, PortName, Ports, Project,
     ProjectId, ProjectName, Slug, Timestamp, Unit, UnitId, UnitStatus,
 };
 use nodal_core::services::{listeners, ports};
@@ -161,11 +161,6 @@ impl Registry {
     }
 }
 
-/// The recipe's pinned ports, as `db.fixed_ports` holds them.
-fn fixed(port: u16) -> BTreeMap<PortName, u16> {
-    BTreeMap::from([(name("db"), port)])
-}
-
 /// When a lease taken in a test lapses. Every test reads [`now`] as the present, so a
 /// claim that expires here is live throughout.
 fn until() -> Timestamp {
@@ -224,69 +219,6 @@ fn asking_twice_returns_the_ports_already_held() {
 }
 
 #[test]
-fn a_fixed_port_conflict_names_the_holding_unit() {
-    let registry = Registry::open();
-    let project = registry.project(1);
-    let (holder, holding_env) = registry.unit(project, 1);
-    let (_, claimant) = registry.unit(project, 2);
-    let conn = registry.store.conn();
-    let pinned = fixed(54_322);
-
-    assert_eq!(ports::hold_fixed(conn, holding_env, &pinned, now(), until()).unwrap(), None);
-    assert_eq!(ports::check_fixed(conn, holding_env, &pinned, now()).unwrap(), []);
-
-    let reported = ports::check_fixed(conn, claimant, &pinned, now()).unwrap();
-    assert_eq!(reported.len(), 1, "{reported:?}");
-    let conflict = &reported[0];
-    assert_eq!(conflict.port, 54_322);
-    assert_eq!(conflict.name, name("db"));
-    assert_eq!(conflict.unit, holder);
-    assert_eq!(conflict.slug, Slug::parse("unit-1").unwrap());
-    assert_eq!(conflict.environment, holding_env);
-    assert_eq!(conflict.expires_at, until());
-
-    let refused = ports::hold_fixed(conn, claimant, &pinned, now(), until()).unwrap();
-    assert_eq!(refused.as_ref(), Some(conflict), "the claim is refused, and by the same words");
-    assert_eq!(leases::list_for_environment(conn, claimant).unwrap(), []);
-}
-
-#[test]
-fn a_refused_claim_leaves_none_of_the_ports_it_had_taken() {
-    let registry = Registry::open();
-    let project = registry.project(1);
-    let (_, holding_env) = registry.unit(project, 1);
-    let (_, claimant) = registry.unit(project, 2);
-    let conn = registry.store.conn();
-
-    // The holder pins the second of the two ports the claimant wants.
-    ports::hold_fixed(conn, holding_env, &fixed(54_323), now(), until()).unwrap();
-    let wanted = BTreeMap::from([(name("api"), 54_321_u16), (name("db"), 54_323_u16)]);
-
-    let refused = ports::hold_fixed(conn, claimant, &wanted, now(), until()).unwrap();
-    assert_eq!(refused.map(|conflict| conflict.port), Some(54_323));
-    assert!(
-        leases::list_for_environment(conn, claimant).unwrap().is_empty(),
-        "the port taken before the refusal must be given back"
-    );
-}
-
-#[test]
-fn a_lapsed_claim_is_not_a_conflict() {
-    let registry = Registry::open();
-    let project = registry.project(1);
-    let (_, holding_env) = registry.unit(project, 1);
-    let (_, claimant) = registry.unit(project, 2);
-    let conn = registry.store.conn();
-    let pinned = fixed(54_322);
-
-    ports::hold_fixed(conn, holding_env, &pinned, now(), until()).unwrap();
-    let later = at("2026-09-08T11:00:00Z");
-    assert_eq!(ports::check_fixed(conn, claimant, &pinned, later).unwrap(), []);
-    assert_eq!(ports::hold_fixed(conn, claimant, &pinned, later, later).unwrap(), None);
-    assert_eq!(leases::list_for_environment(conn, holding_env).unwrap(), []);
-}
-
-#[test]
 fn reclaim_gives_back_every_port_and_lease() {
     let mut registry = Registry::open();
     let project = registry.project(1);
@@ -296,7 +228,12 @@ fn reclaim_gives_back_every_port_and_lease() {
     let conn = registry.store.conn();
 
     let granted = ports::allocate(conn, block, environment, &[name("app"), name("api")]).unwrap();
-    ports::hold_fixed(conn, environment, &fixed(54_322), now(), until()).unwrap();
+    let lease = Lease {
+        resource: ports::resource(54_322).unwrap(),
+        environment_id: environment,
+        expires_at: until(),
+    };
+    assert!(leases::acquire(conn, &lease, now()).unwrap());
 
     let released = ports::release(conn, environment).unwrap();
     assert_eq!(
@@ -368,55 +305,6 @@ fn concurrent_callers_never_get_the_same_port() {
         ports.len(),
         "the registry holds one row per port granted"
     );
-}
-
-#[test]
-fn concurrent_claims_on_one_fixed_port_leave_one_holder_everybody_names() {
-    let registry = Registry::open();
-    let project = registry.project(1);
-    let mut environments = Vec::new();
-    for n in 1..=RACERS {
-        environments.push(registry.unit(project, n).1);
-    }
-    let path = registry.path();
-    let pinned = fixed(54_322);
-
-    let barrier = Barrier::new(environments.len());
-    let answers: Vec<(EnvId, Option<ports::FixedPortConflict>)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = environments
-            .iter()
-            .map(|environment| {
-                let (barrier, path, pinned, environment) =
-                    (&barrier, path.clone(), pinned.clone(), *environment);
-                scope.spawn(move || {
-                    let store = Store::open(path).unwrap();
-                    barrier.wait();
-                    let answer =
-                        ports::hold_fixed(store.conn(), environment, &pinned, now(), until())
-                            .unwrap();
-                    (environment, answer)
-                })
-            })
-            .collect();
-        handles.into_iter().map(|handle| handle.join().unwrap()).collect()
-    });
-
-    let winners: Vec<EnvId> = answers
-        .iter()
-        .filter(|(_, answer)| answer.is_none())
-        .map(|(environment, _)| *environment)
-        .collect();
-    assert_eq!(winners.len(), 1, "one holder at a time: {winners:?}");
-    let conn = registry.store.conn();
-    let held = leases::get(conn, &ports::resource(54_322).unwrap()).unwrap().unwrap();
-    assert_eq!(held.environment_id, winners[0]);
-    for (environment, answer) in answers.iter().filter(|(_, answer)| answer.is_some()) {
-        let conflict = answer.as_ref().unwrap();
-        assert_eq!(conflict.environment, winners[0], "{environment} was told the wrong holder");
-        assert_eq!(conflict.port, 54_322);
-        assert!(conflict.slug.as_str().starts_with("unit-"), "{:?}", conflict.slug);
-        assert_eq!(leases::list_for_environment(conn, *environment).unwrap(), []);
-    }
 }
 
 /// The scan reports a listener that is really there, and only that one.

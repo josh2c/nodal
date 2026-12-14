@@ -85,7 +85,7 @@
   },
   "$id": "https://github.com/josh2c/nodal/blob/main/schemas/v1/environment.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "One home directory, its services and how current it is.\n\n`ws_fp_materialized` and `schema_fp_materialized` are what was installed here, not\nwhat the tree now asks for: staleness is the difference between the two, computed\nwhen it matters. Whether the tree is dirty is never stored.",
+  "description": "One home directory, its services and how current it is.",
   "properties": {
     "attempt": {
       "description": "Which materialisation of that unit this is, counting from one.",

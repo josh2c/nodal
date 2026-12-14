@@ -18,9 +18,6 @@ use crate::output::view::verdict::{RowKind, WorktreeRow};
 use crate::substrate::tools::Pinned;
 
 /// How current a unit's environment is against the project it came from.
-///
-/// Staleness is computed when it matters and never stored, so a producer that has not
-/// computed it says [`Freshness::Unknown`] rather than guessing.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "state", content = "parts")]
 pub enum Freshness {
@@ -43,10 +40,6 @@ pub struct Remote {
 }
 
 /// What Git says about the unit's branch, at the moment it was asked.
-///
-/// Two branches are compared with, and they answer different questions. The branch the
-/// work merges into says whether the work is done and whether it would conflict. The
-/// upstream on the remote says whether the work is anywhere but this machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkTree {
     /// Paths changed in the working tree and not staged.
@@ -76,9 +69,6 @@ impl WorkTree {
 }
 
 /// The actors attached to a unit's home right now, counted by the tool each one is.
-///
-/// A tool is what the attribution signals name it (`crate::runtime::actor`): an agent by
-/// its own variable, a person by the account the process runs as.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolSessions {
     /// What the tool is called.
@@ -88,12 +78,6 @@ pub struct ToolSessions {
 }
 
 /// What became of the process that took a hold.
-///
-/// A lock row is a record and a record outlives the process that wrote it. The row says
-/// who holds the unit; this says whether the process that took it is still there, so
-/// that a report never prints "holds" about a session that ended. Nothing here releases
-/// a hold: a hold lapses on its own two clocks and `--take` moves it, and neither of
-/// those is a reading (`docs/contracts.md`, Locks).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum HolderState {
@@ -144,13 +128,6 @@ impl Unknowable {
 
 impl HolderState {
     /// The word a report puts between the actor and the clock.
-    ///
-    /// "gone" is said where a reading contradicts the row, and nowhere else. A hold this
-    /// host could not read a process for is printed the way the registry states it,
-    /// because a reading nobody could take is not evidence against the row: on a host
-    /// with no readable process table every hold would otherwise read as ended, which is
-    /// the same fault as the one this type was made to remove, pointing the other way.
-    /// `nodal show` and `--json` carry which of the two it was, and why.
     #[must_use]
     pub const fn verb(&self) -> &'static str {
         match self {
@@ -161,13 +138,6 @@ impl HolderState {
 }
 
 /// The actor holding the write on a unit, as a report shows it.
-///
-/// This is the first half of WHO, and it is read from the registry rather than from the
-/// process table. The process table does not cross Linux accounts, so on a host two
-/// engineers share it cannot see the other person at all. A lock row can.
-///
-/// The process table is read for one thing and one thing only: whether the process the
-/// row names is still there ([`HolderState`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Holder {
     /// Who holds it. A row that records no actor holds nobody, so it never becomes a
@@ -178,9 +148,6 @@ pub struct Holder {
     /// The process that took it. Recorded so a person can look; nothing signals it.
     pub pid: Option<u32>,
     /// Whether that process is still on this host, when this host can say.
-    ///
-    /// The identifier is carried once, above, rather than again inside the state: two
-    /// fields for one process are two fields that can disagree.
     #[serde(flatten)]
     pub state: HolderState,
     /// When the hold began.
@@ -192,28 +159,12 @@ pub struct Holder {
     pub expires_at: Timestamp,
     /// Whether a process of the holder's actor is still standing in the home although
     /// the process that took the hold has gone.
-    ///
-    /// The second fact of two, and never a correction of the first. A killed agent that
-    /// left a child behind is a holder that is gone and an orphan that is there, and the
-    /// two used to be merged into the one word `live`. They are reported apart because a
-    /// person acts on them apart: the hold is nobody's to refresh, and something is
-    /// still writing in the home.
-    ///
-    /// False wherever the holder is not gone, because the question is only asked of a
-    /// hold whose own process has ended ([`crate::runtime::ls`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub orphan: bool,
 }
 
 impl Holder {
     /// The holder of a lock, with the project's idle window applied to its clock.
-    ///
-    /// `None` for a lock that holds nobody: a row written before locks carried an actor
-    /// names a host rather than a writer, and a report that printed it as a holder would
-    /// be naming somebody the registry never recorded.
-    ///
-    /// `state` is read by the producer ([`crate::runtime::lock::liveness`]), because a
-    /// view holds what was read and takes no reading of its own.
     #[must_use]
     pub fn from_lock(lock: &Lock, idle_hours: u32, state: HolderState) -> Option<Self> {
         let idle =
@@ -226,8 +177,6 @@ impl Holder {
             taken_at: lock.taken_at,
             refreshed_at: lock.refreshed_at,
             expires_at: lock.expires_at.min(idle),
-            // Read afterwards, against the process table, by the one reader that has
-            // taken that scan ([`crate::runtime::ls`]). A view takes no reading.
             orphan: false,
         })
     }
@@ -283,26 +232,11 @@ impl EnvLine {
     }
 }
 
-/// The version of Nodal a home's own manifest says made it.
-///
-/// One small read of one file per row, which is the same cost as the `stat` calls a
-/// list already makes of every home, and no process. A home with no readable manifest
-/// answers nothing rather than answering a guess.
 fn made_by(home: &std::path::Path) -> Option<Version> {
     crate::env::files::read_manifest(home).ok().map(|manifest| manifest.binary_version)
 }
 
 /// What a home occupies, or why the figure is not there.
-///
-/// A byte count of a home costs a walk of it, and the list is the command with a startup
-/// budget, so the list does not take one. What it must not do is print an empty column
-/// that reads as "nothing": an absent figure carries the reason it is absent, and
-/// `nodal show` takes the walk.
-///
-/// The figure itself is [`Bytes`], which is the type `nodal reclaim --check` reports, so
-/// the three readings are the same kind of claim in the same words. They are not the same
-/// number and are not meant to be: this is the whole home, and a preflight's groups are
-/// the paths a reclaim has an opinion about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Disk {
@@ -386,17 +320,6 @@ pub struct UnitRow {
     /// How current its environment is.
     pub freshness: Freshness,
     /// Why this unit needs a person, ranked ([`Needs`]).
-    ///
-    /// The same enum `nodal reclaim --check` answers with, so the word in this column
-    /// and the word in that report mean one thing. A list must not start a per-unit
-    /// survey to fill it in, so it is decided from the readings the list has already
-    /// taken; the proof behind `unique loss` and `unknown` is the preflight's, and this
-    /// says which unit to point it at.
-    ///
-    /// `None` is **not computed**, which every producer but the list is. It is not
-    /// [`Needs::Nothing`], and a report must not print it as one: a create has not
-    /// asked, and answering "nothing" for a question nobody put is the one thing this
-    /// column must not do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs: Option<Needs>,
     /// What Git says about the branch, when it was asked.
@@ -448,12 +371,6 @@ pub struct UnitList {
     pub units: Vec<UnitRow>,
     /// The worktrees of the project's repository that are not units: folders another
     /// tool made, in the same table as the units and marked as what they are.
-    ///
-    /// They share the table because a person looking at a project wants one answer to
-    /// "what checkouts of this repository are on my disk", and two tables make them do
-    /// the joining. They carry the word `worktree` in the leading column because the
-    /// one thing that must never happen is a directory Nodal did not make being
-    /// presented as a unit it did.
     #[serde(default)]
     pub worktrees: Vec<WorktreeRow>,
     /// What a signal could not answer. A note is not a failure: it is the difference
@@ -463,9 +380,6 @@ pub struct UnitList {
 
 impl UnitList {
     /// Whether the list holds anything but units.
-    ///
-    /// The leading column is only printed when it distinguishes something. A project
-    /// whose repository has no other worktrees prints the table it always printed.
     #[must_use]
     pub fn is_mixed(&self) -> bool {
         !self.worktrees.is_empty()
@@ -491,10 +405,6 @@ impl Render for UnitList {
 
 /// One commit of a home that Nodal made before it changed something, as a report lists
 /// it.
-///
-/// A snapshot is a ref in the home and nowhere else. Nothing pushes one, and there is no
-/// verb that restores one: `docs/contracts.md` states the two `git` commands that do,
-/// which work in the home and in the trashed copy of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     /// The ref the commit is on.
@@ -547,10 +457,6 @@ pub struct UnitDetail {
     /// What has happened in it, most recent last.
     pub history: Vec<Event>,
     /// Every tool the project pins, with what this host answered about it.
-    ///
-    /// The pin is the project's and the answer is this machine's, so the two belong on
-    /// the report about a unit a person is working in rather than only on the one made
-    /// when the home was created ([`crate::substrate::tools`]).
     #[serde(default)]
     pub toolchain: Vec<Pinned>,
 }
@@ -574,14 +480,8 @@ impl Render for UnitDetail {
     }
 }
 
-/// The columns of the snapshot table.
 const SNAPSHOT_COLUMNS: [&str; 3] = ["taken", "what it records", "ref"];
 
-/// What Nodal recorded of the home, oldest first.
-///
-/// The ref is printed whole, because the ref is what a person hands to `git` to read one
-/// back. Nothing here offers to restore anything: that is two `git` commands in
-/// `docs/contracts.md` and not a verb.
 fn snapshot_table(snapshots: &[Snapshot], now: Timestamp) -> Table {
     let mut table = Table::new(&SNAPSHOT_COLUMNS);
     for snapshot in snapshots {
@@ -594,11 +494,6 @@ fn snapshot_table(snapshots: &[Snapshot], now: Timestamp) -> Table {
     table
 }
 
-/// How a run ended, where that is worth saying.
-///
-/// A run that committed is the ordinary case and the row says nothing about it: the
-/// record is of the home before the operation that then happened. The other three are
-/// the ones a reader must not assume, so each has a word.
 const fn ended(state: OperationState) -> Option<&'static str> {
     match state {
         OperationState::Committed => None,
@@ -608,7 +503,6 @@ const fn ended(state: OperationState) -> Option<&'static str> {
     }
 }
 
-/// What a snapshot records, in the words the operation is called by.
 fn taker_cell(taker: &Taker) -> String {
     match taker {
         Taker::Operation { op, outcome, .. } => {
@@ -627,32 +521,12 @@ fn taker_cell(taker: &Taker) -> String {
     }
 }
 
-/// The columns of the unit table, in the order `docs/scenarios.md` prints them.
-const COLUMNS: [&str; 7] = ["unit", "state", "branch", "main", "disk", "running", "last"];
-
-/// The columns of the list, in the order `nodal ls` prints them.
-///
-/// The list answers one question: which unit needs a person next. So it carries what
-/// Git says about each branch rather than what each home occupies, and `nodal status`
-/// keeps the disk and runtime columns.
 const LIST_COLUMNS: [&str; 9] =
     ["unit", "needs", "state", "branch", "main", "remote", "who", "age", "objective"];
 
-/// The columns of a list that holds worktrees as well as units.
-///
-/// Two differences, and both exist so that no row is described by a word that is not
-/// true of it. A leading column says which kind each row is, and the heading over the
-/// names becomes `name` rather than `unit`, because a folder Nodal did not make must
-/// never appear under the word `unit`.
-///
-/// A project whose repository names no other worktrees prints [`LIST_COLUMNS`] and is
-/// unchanged by any of this. A column whose every cell reads `unit` tells a person
-/// nothing and costs them the width.
 const MIXED_COLUMNS: [&str; 10] =
     ["kind", "name", "needs", "state", "branch", "main", "remote", "who", "age", "objective"];
 
-/// The table `nodal ls` prints: every unit, and every worktree of the project's
-/// repository that is not one.
 pub(crate) fn list_table(list: &UnitList) -> Table {
     let mixed = list.is_mixed();
     let mut table = Table::new(if mixed { &MIXED_COLUMNS[..] } else { &LIST_COLUMNS[..] });
@@ -679,18 +553,6 @@ pub(crate) fn list_table(list: &UnitList) -> Table {
     table
 }
 
-/// One foreign worktree in the columns of the unit table.
-///
-/// Three of those columns are questions only a unit has an answer to — what its
-/// environment's state is, who is attached to it, and what a remote has of it beyond
-/// the commits it holds — and they carry the placeholder rather than a guess. The rest
-/// line up: the branch and its uncommitted paths, what merging would do, the age, and
-/// what the worktree was made for.
-///
-/// The reason a row was not read further — `locked`, `prunable` — goes in the state
-/// column and not in the verdict column, which is where the verdict table puts it. Here
-/// there is a column for it, so a row that says `locked` twice would be saying one
-/// thing in two places.
 fn worktree_cells(found: &WorktreeRow, now: Timestamp) -> Vec<String> {
     let branch = found.branch.clone().unwrap_or_else(|| String::from("detached"));
     let dirty =
@@ -714,24 +576,6 @@ fn worktree_cells(found: &WorktreeRow, now: Timestamp) -> Vec<String> {
     ]
 }
 
-/// The unit table, which both the list and the status share.
-pub(crate) fn table(units: &[UnitRow], now: Timestamp) -> Table {
-    let mut table = Table::new(&COLUMNS);
-    for unit in units {
-        table.push(vec![
-            unit.slug.to_string(),
-            state_cell(unit),
-            branch_cell(unit),
-            main_cell(unit),
-            disk_cell(unit),
-            running_cell(unit),
-            last_cell(unit, now),
-        ]);
-    }
-    table
-}
-
-/// The fields of a unit shown on its own.
 fn detail_fields(unit: &UnitRow, now: Timestamp) -> Vec<Field> {
     let mut fields = vec![
         Field::new("unit", format!("{}  ({})", unit.slug, status_label(unit.status))),
@@ -765,7 +609,6 @@ fn detail_fields(unit: &UnitRow, now: Timestamp) -> Vec<Field> {
     fields
 }
 
-/// One line per pinned tool: the pin, and what this host answered.
 fn toolchain_fields(pinned: &[Pinned]) -> Vec<Field> {
     pinned.iter().map(|one| Field::new("toolchain", one.line())).collect()
 }
@@ -781,7 +624,6 @@ pub fn status_label(status: UnitStatus) -> &'static str {
     }
 }
 
-/// The name an environment's state carries in output.
 fn state_label(state: EnvState) -> &'static str {
     match state {
         EnvState::Absent => "absent",
@@ -790,8 +632,6 @@ fn state_label(state: EnvState) -> &'static str {
     }
 }
 
-/// The short name a fingerprint part carries in output, which is what a person reads in
-/// `stale (deps, schema)`.
 fn part_label(part: FingerprintPart) -> &'static str {
     match part {
         FingerprintPart::Toolchain => "toolchain",
@@ -804,8 +644,6 @@ fn part_label(part: FingerprintPart) -> &'static str {
     }
 }
 
-/// The state cell: the unit's status, and staleness after it. Staleness is the fact a
-/// person needs first, so it sits in the leading column rather than in a detail view.
 fn state_cell(unit: &UnitRow) -> String {
     let status = status_label(unit.status);
     match &unit.freshness {
@@ -814,11 +652,6 @@ fn state_cell(unit: &UnitRow) -> String {
     }
 }
 
-/// What the unit needs next, said in words rather than in the column's one label.
-///
-/// The detail has room for the sentence, and the sentence says where the whole answer
-/// is. A ranked word is enough to pick a unit out of a list of eight; it is not enough
-/// to act on, and the command that is enough to act on is named.
 fn needs_cell(unit: &UnitRow) -> String {
     match unit.needs {
         None => String::from(NONE),
@@ -831,7 +664,6 @@ fn needs_cell(unit: &UnitRow) -> String {
     }
 }
 
-/// Freshness on its own line.
 fn freshness_cell(freshness: &Freshness) -> String {
     match freshness {
         Freshness::Unknown => String::from(NONE),
@@ -843,9 +675,6 @@ fn freshness_cell(freshness: &Freshness) -> String {
     }
 }
 
-/// The branch, with the state of the working tree after it: `*2` changed and not
-/// staged, `+1` staged, `?3` untracked. A detached HEAD is said in words, because a
-/// branch name is what every other column is about.
 fn branch_cell(unit: &UnitRow) -> String {
     let Some(work) = &unit.work else { return unit.branch.to_string() };
     let name =
@@ -853,7 +682,6 @@ fn branch_cell(unit: &UnitRow) -> String {
     format!("{name}{}", marks(&[(work.dirty, '*'), (work.staged, '+'), (work.untracked, '?')]))
 }
 
-/// The counted marks a cell ends with, each left out when its count is zero.
 fn marks(counts: &[(u32, char)]) -> String {
     counts
         .iter()
@@ -861,16 +689,12 @@ fn marks(counts: &[(u32, char)]) -> String {
         .fold(String::new(), |marks, (count, mark)| marks + &format!(" {mark}{count}"))
 }
 
-/// What merging the branch would do, and how far it has moved from the branch it merges
-/// into: `open +2 -5`, `done (absorbed)`, `conflict +1 -4`.
 fn main_cell(unit: &UnitRow) -> String {
     let Some(work) = &unit.work else { return String::from(NONE) };
     let counts = marks(&[(work.main.ahead, '+'), (work.main.behind, '-')]);
     format!("{}{counts}", work.integration.label())
 }
 
-/// What the remote has and what it does not: `^2 v1`. A branch with no upstream carries
-/// the placeholder, because nothing about it is known rather than nothing is different.
 fn remote_cell(unit: &UnitRow) -> String {
     let Some(remote) = unit.work.as_ref().and_then(|work| work.remote.as_ref()) else {
         return String::from(NONE);
@@ -879,16 +703,6 @@ fn remote_cell(unit: &UnitRow) -> String {
     if counts.is_empty() { String::from("even") } else { counts.trim_start().to_owned() }
 }
 
-/// Who has the unit: the writer first, then who is attached, as
-/// `ada holds 6 h · claude-code 2`.
-///
-/// The order is the point. The lock row is the one signal that crosses Linux accounts,
-/// so on a host two engineers share it is the only answer to "is somebody else in this
-/// unit"; the process table comes second because it can only see this account's
-/// processes. A unit nobody holds shows the attachments alone, exactly as before.
-///
-/// The holder carries how long the hold has left, because "who has it" and "for how
-/// much longer" are one question to a person deciding whether to wait or to take it.
 fn who_cell(unit: &UnitRow, now: Timestamp) -> String {
     let mut named = Vec::new();
     if let Some(holder) = &unit.holder {
@@ -898,14 +712,6 @@ fn who_cell(unit: &UnitRow, now: Timestamp) -> String {
     human::join(&named)
 }
 
-/// One holder: who, whether their process is still there, and how long the hold has
-/// left.
-///
-/// A session that is gone reads `ada gone, 6 h left`, which is the same two facts and
-/// neither of them a claim that somebody is working. Every other hold reads
-/// `ada holds 6 h`, as it always did: that is what the lock row states, and only a
-/// reading that contradicts it changes the word. What the hold does is unchanged in
-/// every case: it stands until it lapses.
 fn holds_cell(holder: &Holder, now: Timestamp) -> String {
     format!(
         "{} {} {}",
@@ -915,11 +721,6 @@ fn holds_cell(holder: &Holder, now: Timestamp) -> String {
     )
 }
 
-/// What is known about the holder's process, for the one report that has room for it.
-///
-/// A live hold says nothing here: the WHO line already says it. The other two states are
-/// the ones a person acts on, so each states the process it is about or the reason the
-/// reading could not be taken.
 fn hold_cell(holder: Option<&Holder>) -> Option<String> {
     let holder = holder?;
     let named = holder.pid.map_or_else(|| String::from("the process"), |pid| format!("pid {pid}"));
@@ -933,11 +734,6 @@ fn hold_cell(holder: Option<&Holder>) -> Option<String> {
     }
 }
 
-/// The second fact about a hold whose process is gone, when there is one.
-///
-/// Said as its own clause and never folded into the first. "The holder is gone" and
-/// "something of that actor is still in the home" are two readings of two things, and
-/// the sentence keeps them two.
 fn orphan_clause(holder: &Holder) -> String {
     if holder.orphan {
         format!("; an orphan of {} stands in the home", holder.actor)
@@ -946,7 +742,6 @@ fn orphan_clause(holder: &Holder) -> String {
     }
 }
 
-/// The clock half of a holder cell: how long the hold has, said as what it is.
 fn left(state: &HolderState, span: String) -> String {
     match state {
         HolderState::Live | HolderState::Unknown { .. } => span,
@@ -954,32 +749,11 @@ fn left(state: &HolderState, span: String) -> String {
     }
 }
 
-/// What the unit's home occupies, or why that is not known.
-///
-/// The figure is apparent bytes and the cell says so, in the words
-/// `nodal reclaim --check` uses for the same claim. An unmeasured home prints its reason
-/// rather than the placeholder, because the placeholder reads as "nothing here".
-pub(crate) fn disk_cell(unit: &UnitRow) -> String {
-    let Some(environment) = unit.environment.as_ref() else { return String::from(NONE) };
-    match &environment.disk {
-        Disk::Measured { bytes } => measured_cell(bytes),
-        Disk::Unmeasured { why } => why.label().to_owned(),
-    }
-}
-
-/// A measured home, as a column shows it: apparent bytes, said to be apparent, and
-/// marked as a floor where the walk could not read everything.
 fn measured_cell(bytes: &Bytes) -> String {
     let floor = if bytes.complete { "" } else { "at least " };
     format!("{floor}{} apparent", human::bytes(bytes.apparent))
 }
 
-/// The same figure where there is room for the whole of it: what it is, and the one
-/// thing it is not.
-///
-/// A detail is about one unit, so it carries the sentence a column cannot: apparent
-/// bytes are not what removing the home gives back to the disk, and a home that was not
-/// walked says who walks it.
 fn disk_field(environment: &EnvLine) -> String {
     match &environment.disk {
         Disk::Measured { bytes } => {
@@ -989,7 +763,6 @@ fn disk_field(environment: &EnvLine) -> String {
     }
 }
 
-/// The processes attributed to the unit, as `next dev :41231`.
 fn running_cell(unit: &UnitRow) -> String {
     let Some(environment) = &unit.environment else { return String::from(NONE) };
     let named: Vec<String> = environment
@@ -1003,24 +776,17 @@ fn running_cell(unit: &UnitRow) -> String {
     human::join(&named)
 }
 
-/// The ports allocated to an environment, as `app 41230 · postgrest 54401`.
 pub(crate) fn ports_cell(environment: &EnvLine) -> String {
     let named: Vec<String> =
         environment.ports.0.iter().map(|(name, port)| format!("{name} {port}")).collect();
     human::join(&named)
 }
 
-/// The environment's state, and whether Nodal owns the directory it is in.
 fn environment_label(environment: &EnvLine) -> String {
     let owned = if environment.managed { "managed" } else { "unmanaged: never reclaimed" };
     format!("{} · {owned}", state_label(environment.state))
 }
 
-/// The objective, or the placeholder when nothing has stated one.
-///
-/// A recovered objective is marked as one wherever it is printed. It is a reading of an
-/// opening prompt rather than a statement of intent, and a person choosing what to do
-/// with the unit has to be able to see the difference at a glance.
 pub(crate) fn objective_cell(unit: &UnitRow) -> String {
     let Some(objective) = &unit.objective else { return String::from(NONE) };
     match unit.objective_epistemic {
@@ -1029,7 +795,6 @@ pub(crate) fn objective_cell(unit: &UnitRow) -> String {
     }
 }
 
-/// How long ago the unit was last active.
-pub(crate) fn last_cell(unit: &UnitRow, now: Timestamp) -> String {
+fn last_cell(unit: &UnitRow, now: Timestamp) -> String {
     unit.last_active.map_or_else(|| String::from(NONE), |at| human::since(now, at))
 }

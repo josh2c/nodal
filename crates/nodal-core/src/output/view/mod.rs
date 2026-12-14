@@ -1,32 +1,12 @@
 //! The read types: what a read command answers with.
-//!
-//! One file per command family. Each type is plain data with a `serde` shape and a
-//! [`Render`](crate::output::Render) implementation, and holds no IO: a producer builds
-//! one and hands it to the output layer.
-//!
-//! They live here, beside the renderers, rather than in `model/`, because they are not
-//! records. A row of `nodal ls` is a join across three tables plus facts computed at the
-//! moment they matter, and `model/` is the shape of what the registry stores.
 
-pub mod adopt;
-pub mod approve;
-pub mod base;
-pub mod check;
-pub mod created;
-pub mod doctor;
-pub mod done;
-pub mod env;
-pub mod event;
-pub mod explain;
-pub mod init;
-pub mod machine;
-pub mod merge;
-pub mod ps;
-pub mod reclaim;
-pub mod setup;
-pub mod status;
 pub mod unit;
-pub mod verdict;
+mod views;
+
+pub use crate::output::view::views::{
+    adopt, approve, base, check, created, doctor, done, env, event, explain, init, machine, merge,
+    ps, reclaim, setup, verdict,
+};
 
 pub use crate::output::view::adopt::{AdoptOutcome, AdoptedAll, AdoptedRow};
 pub use crate::output::view::approve::{Approval, Approved};
@@ -48,7 +28,6 @@ pub use crate::output::view::reclaim::{
     HeldBack, Idle, Leftover, Pruned, Reclaimed, Retired, Swept,
 };
 pub use crate::output::view::setup::{Installed, Uninstall, Upgrade};
-pub use crate::output::view::status::{SharedResource, Status};
 pub use crate::output::view::unit::{
     Disk, EnvLine, Freshness, Holder, HolderState, Remote, Running, Snapshot, Taker, ToolSessions,
     UnitDetail, UnitList, UnitRow, Unknowable, Unmeasured, WorkTree,

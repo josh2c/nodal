@@ -1,88 +1,5 @@
 //! Recipe hooks: the commands a project runs around a lifecycle operation, and the
 //! approval that has to exist before one of them runs.
-//!
-//! A recipe declares up to four commands ([`crate::model::Hooks`]). They run in a
-//! directory that exists, with the `NODAL_*` context of the unit they are about
-//! (`docs/contracts.md`), and each one runs at the moment its name says:
-//!
-//! | phase          | when                                | where             |
-//! |----------------|-------------------------------------|-------------------|
-//! | `pre_new`      | before a unit's home is made        | the project root  |
-//! | `post_new`     | after its rows are committed        | the unit's home   |
-//! | `pre_merge`    | before a merge commits anything     | the unit's home   |
-//! | `post_merge`   | after the target is fast-forwarded  | the project root  |
-//! | `pre_reclaim`  | before anything is torn down        | the unit's home   |
-//! | `post_reclaim` | after the home is in the trash      | the project root  |
-//!
-//! Three of them run in the project root because the home is not the subject at that
-//! moment: before a create there is nothing yet, after a reclaim there is nothing left
-//! where the home was, and a merge ends by moving the project's own branch.
-//! `NODAL_ROOT` still names the home in every case, so a hook that wants the path has
-//! it.
-//!
-//! Every command may also name the values of [`template`](super::template): a hook is
-//! written once for every unit, so the branch, the two directories, a stable port and a
-//! sanitised name are substituted into the text before the shell sees it.
-//!
-//! # Why hooks are not steps
-//!
-//! Every other part of an operation is a [`crate::lifecycle::Step`] with an undo. A
-//! hook has no undo: it is somebody else's program and Nodal does not know what it did,
-//! let alone how to take it back. Journalling it as a step would claim otherwise, and
-//! the runner would call an undo that silently does nothing while reporting that the
-//! operation was rolled back. So hooks bracket the plan instead of being inside it, and
-//! a run killed after `pre_reclaim` reports a rolled-back reclaim whose hook did in fact
-//! run — which is true, and is what the alternative would have hidden.
-//!
-//! # Approval
-//!
-//! A hook is a command line in a file that arrives with a `git pull`. Running one
-//! because it is written down is how a repository becomes a way to run code on the
-//! machines of everybody who clones it. So a command runs only if this machine has
-//! approved that exact text: `nodal init` approves the set a project declares, each
-//! command pinned by the digest of its text, and a command that has changed or that
-//! nobody has seen is refused with the text it would have run.
-//!
-//! The record is per person, in `~/.config/nodal/hooks.toml`, beside the secrets
-//! file and for the same reason: approving somebody else's command is a decision the
-//! person at this machine made, and it does not travel with the project.
-//!
-//! # No process a hook starts becomes invisible
-//!
-//! A hook's shell is started in a process group of its own, and what that group holds
-//! once the shell has exited decides what happens next ([`execute`]). A hook that leaves
-//! nothing running behaves exactly as it always has. A hook that deliberately backgrounds
-//! work leaves a group that is still running, and that group is recorded in the registry
-//! as the unit's ([`Registered`]) before the lifecycle command reports success — the same
-//! row, read by the same two commands, that `nodal run --tether` writes.
-//!
-//! The alternative was a process nothing could name. A hook's descendant may run under
-//! `env -i` and change directory, so neither the `NODAL_*` variables nor the working
-//! directory attributes it, and on a host with no readable process table
-//! ([`crate::runtime::processes`]) neither signal exists in the first place. A recorded
-//! group is the one handle that answers on every host, because `kill` answers for a group
-//! everywhere.
-//!
-//! So a group that cannot be recorded is stopped, and the operation says why. That is the
-//! case for `pre_new`, which runs before the unit has any rows for a group to belong to,
-//! and for a hook that failed, and for a storage failure after the shell has already
-//! started. The obligation is the same in all three: leave no survivor that nothing owns.
-//!
-//! # Every path a hook is given is resolved
-//!
-//! A hook is told about two directories, four times over: `NODAL_SOURCE` and
-//! `NODAL_ROOT` in its environment, `{repo_root}` and `{unit_path}` in its text, the
-//! directory it is started in, and the directory the report says it ran in. All six come
-//! from the same two values, so all six are resolved once, here, on the way in
-//! ([`paths::resolve`]).
-//!
-//! Resolving is not a nicety. A hook that compares a variable with its own `$PWD` is
-//! comparing two answers from two sources: Nodal's, which is a registry row holding the
-//! path a person typed, and the shell's, which comes from `getcwd` and has every link
-//! taken out of it. On macOS those are different text for one directory, because `/var`
-//! there is a link to `/private/var` and every temporary directory is under it. A hook
-//! that tests `[ "$NODAL_ROOT" = "$PWD" ]` would be false on one host and true on the
-//! other, which is not a difference a project should have to know about.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -93,13 +10,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::fingerprint;
 use crate::lifecycle::template::Variables;
+pub use crate::model::recipe::{PHASES, Phase};
 use crate::model::{
     Actor, ActorName, BranchName, Digest, EnvId, Hooks, Session, SessionId, Slug, Timestamp, UnitId,
 };
-// The phases are the keys of the recipe's own `[hooks]` table, so they live beside that
-// table in `model` ([`crate::model::recipe`]). They are re-exported here because this is
-// the module that acts on them, and every caller that runs a hook already names it.
-pub use crate::model::recipe::{PHASES, Phase};
 use crate::paths;
 use crate::runtime::stop::{self, Signals as _, Target};
 use crate::store::sessions;
@@ -111,17 +25,9 @@ pub const FILE_NAME: &str = "hooks.toml";
 /// The variable that moves that file, for tests and for a second profile.
 pub const PATH_VAR: &str = "NODAL_HOOKS_FILE";
 
-/// The program a command line is handed to. A hook is written as a shell line — a
-/// pipe, a `&&`, a variable — so it is given to a shell rather than split here into
-/// something that would only look like the line the person wrote.
 const SHELL: &str = "sh";
 
 /// The `NODAL_*` variables a hook is given.
-///
-/// `NODAL_HOME` is not among them, and that is deliberate: it is the variable that
-/// moves Nodal's whole state directory, so a hook that runs `nodal` would
-/// write into the unit's home instead of the registry. The home is `NODAL_ROOT`, which
-/// is what an activated shell already carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Context {
     /// The project's own checkout.
@@ -144,14 +50,6 @@ pub struct Context {
 
 impl Context {
     /// The same context with both of its directories resolved.
-    ///
-    /// The two paths are the only fields that name a place on a disk, and they are what
-    /// every other form of the value is built from. Resolving them here is therefore the
-    /// whole of the rule: the environment, the template values and the working directory
-    /// all read from these.
-    ///
-    /// A home that is not there yet — `pre_new` runs before one is made — resolves as
-    /// far as it exists, which is what [`paths::resolve`] answers.
     #[must_use]
     pub fn resolved(&self) -> Self {
         Self {
@@ -197,17 +95,6 @@ pub struct Approvals {
 }
 
 /// Where this person's approvals file is.
-///
-/// Three answers, in the order [`crate::env::secrets::MachineSecrets::path_in`] gives
-/// them: [`PATH_VAR`] when it is set, then `~/.config/nodal/hooks.toml` when it is
-/// there, then `<state dir>/hooks.toml` when *that* is there. A machine with neither
-/// gets the second, which is where the first approval is written.
-///
-/// It is the person's own file and not the machine's, for the same reason the secrets
-/// file is ([`crate::workspace::shared`]). An approval says that **this person** read a
-/// command and accepts it running on their account. On a host whose state root a group
-/// owns, an approvals file in that root would let one engineer's reading of a hook
-/// decide that it runs under another engineer's account.
 #[must_use]
 pub fn path_in(state_dir: &Path) -> PathBuf {
     if let Some(named) = std::env::var_os(PATH_VAR).filter(|value| !value.is_empty()) {
@@ -241,10 +128,6 @@ impl Approvals {
 
     /// Approve every command a project declares now, forgetting whatever it declared
     /// before. Answers how many commands are approved for that project.
-    ///
-    /// Forgetting matters as much as approving: a hook a project has removed must not
-    /// stay approved, or re-adding the old line later would run without being asked
-    /// about.
     ///
     /// # Errors
     /// [`Error::InvalidValue`] if a command could not be digested.
@@ -293,12 +176,6 @@ impl Approvals {
     }
 }
 
-/// Make a file the owner's alone, whatever umask this process is running under.
-///
-/// The approvals are a record of what one person accepts running on their account. A
-/// shared host runs Nodal under a umask that keeps the group's write bit
-/// ([`crate::workspace::shared::UMASK`]), and a group-writable approvals file would let
-/// another account add a command to the list this one acts on.
 #[cfg(unix)]
 fn own_it(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
@@ -317,12 +194,6 @@ pub const OWNER_ONLY: u32 = 0o600;
 
 /// Approve, on this machine, exactly the hooks a project declares now.
 ///
-/// This is what `nodal init` calls. Approval is a set rather than a command at a time,
-/// because a person reading a recipe reads all of it at once; and it is re-made from
-/// scratch each time, so a hook the project has since removed stops being approved.
-///
-/// Answers how many commands are now approved for the project.
-///
 /// # Errors
 /// [`Error::Io`] when the file could not be read or written, [`Error::Recipe`] when the
 /// file that is there is not one of these.
@@ -335,9 +206,6 @@ pub fn approve(state_dir: &Path, project: &Path, hooks: &Hooks) -> Result<usize>
 }
 
 /// A project's hooks, the approvals for them, and whether they run at all.
-///
-/// One value rather than four arguments at every call: an operation makes this once,
-/// from the recipe it has already loaded, and then asks it for one phase at a time.
 #[derive(Debug, Clone)]
 pub struct Runner {
     /// The project whose recipe declares them, which is what an approval is keyed by.
@@ -352,12 +220,6 @@ pub struct Runner {
 
 impl Runner {
     /// Run one phase's hook in `directory`, if there is one to run.
-    ///
-    /// `Ok(None)` means there was nothing to run: no command declared, or hooks are off
-    /// for this invocation.
-    ///
-    /// Every path the hook is told about is resolved first, so that what Nodal says a
-    /// directory is called and what the shell says it is called are one name.
     ///
     /// # Errors
     /// [`Error::HookNotApproved`] when the command is not the approved one,
@@ -385,22 +247,6 @@ impl Runner {
 
     /// Refuse now every hook of `phases` this invocation would not be allowed to run.
     ///
-    /// An operation calls this before its first step, and that is the whole purpose of
-    /// it. Both refusals a hook can make are decided by text alone — the approval is a
-    /// digest of the declared command, and a value that would become shell syntax is a
-    /// character in the branch or in a directory name — so both are answerable before
-    /// the operation writes anything. Asking them at the phase instead refused a create
-    /// that had already made the home, the branch, the ports and the rows, and a person
-    /// who read that refusal believed no unit was made (`nodal new` under an unapproved
-    /// `post_new`, 0.1.0-rc.2).
-    ///
-    /// `phases` is what the operation will actually run, so a form that runs no hook
-    /// refuses nothing: an adoption in place never runs `post_new` and is never stopped
-    /// by one it would not have run.
-    ///
-    /// The caller gives the branch and the two directories rather than the values they
-    /// make, because both directories are resolved here as they are for a run.
-    ///
     /// # Errors
     /// [`Error::HookNotApproved`] and [`Error::HookVariable`], as [`Self::run`] raises
     /// them.
@@ -422,10 +268,6 @@ impl Runner {
         Ok(())
     }
 
-    /// The command as the shell would get it, or the refusal that stops it running.
-    ///
-    /// One implementation for both callers, so that what is refused before a run and what
-    /// is refused at the phase cannot come apart.
     fn runnable(&self, phase: Phase, command: &str, values: &Variables) -> Result<String> {
         if !self.approvals.allows(&self.project, phase, command)? {
             return Err(Error::HookNotApproved {
@@ -439,49 +281,15 @@ impl Runner {
 }
 
 /// Where the process group a hook left running is written down.
-///
-/// A hook is somebody else's program, and the shell Nodal starts for it is put in a
-/// process group of its own so that whatever it starts is attributable afterwards. Most
-/// hooks leave nothing: the shell exits, the group empties, and there is nothing to
-/// record. A hook that deliberately backgrounds work leaves a group that is still
-/// running, and that group is the unit's — it was started by the unit's recipe, in the
-/// unit's home, with the unit's environment.
-///
-/// This is the seam that says where such a group is recorded. It has two
-/// implementations, and which one a phase gets is what decides whether a surviving group
-/// may live: [`Registered`] writes the row every later `nodal reclaim` and `nodal gc`
-/// read, and [`Unattachable`] is the answer for a phase that has no row to write into.
-///
-/// # Why a failure here stops the group
-///
-/// The alternative is a process nothing on the machine can name: not by variable, since
-/// a hook's child may wipe its environment; not by directory, since it may change it;
-/// and not by row, since there is none. That is the one outcome this whole seam exists
-/// to prevent, so an attachment that cannot be made ends with the group stopped and the
-/// reason reported, rather than with a lifecycle command claiming a clean operation
-/// around a process it has lost.
 pub trait Ownership {
-    /// Record `pgid` as this unit's group to stop, durably enough that a later command
-    /// finds it.
+    /// Record process group `pgid` spawned by a hook.
     ///
     /// # Errors
-    /// Whatever the storage reported, and [`Error::HookGroupUnattachable`] from a phase
-    /// that has nowhere to put the row.
+    /// Returns an error if recording ownership fails.
     fn attach(&self, phase: Phase, context: &Context, pgid: u32) -> Result<()>;
 }
 
 /// The registry, which is where a surviving group belongs.
-///
-/// The row is the same shape a tether's is ([`crate::model::Session`]): the unit's
-/// materialisation, an open row, and the process group in `pgid`. That is deliberate
-/// and it is the whole of the mechanism. `nodal reclaim` already stops every open group
-/// of the environment it is ending, and `nodal gc` already stops every open group of an
-/// environment that has been reclaimed, on both supported hosts and without a process
-/// table. A second ownership mechanism for a group whose producer happened to be a hook
-/// would be a second thing to keep those two commands in step with.
-///
-/// The actor names the phase, so a person reading `nodal ps` sees which hook left it
-/// rather than a group with no story.
 pub struct Registered<'a> {
     /// The registry this row goes in.
     pub conn: &'a Connection,
@@ -508,14 +316,6 @@ impl Ownership for Registered<'_> {
 }
 
 /// A phase with nowhere to record a group, and the reason in the words the report uses.
-///
-/// `pre_new` is the one this exists for. It runs before the unit has rows at all, so
-/// there is no materialisation for a session to belong to and no later command that
-/// would ever read one; a row written against an identifier the create then fails to
-/// commit would name nothing. Every other phase runs after the environment row exists
-/// and can therefore hold a group, `post_reclaim` included: its environment is
-/// [`crate::model::EnvState::Absent`] by then, which is exactly the state `nodal gc`
-/// sweeps.
 pub struct Unattachable {
     /// Why this phase holds no row a group can belong to.
     pub why: &'static str,
@@ -533,33 +333,8 @@ pub const fn before_the_rows() -> Unattachable {
     Unattachable { why: "the unit's rows are written after this hook runs" }
 }
 
-/// The prefix the actor of a hook's own session row carries.
 const ACTOR_PREFIX: &str = "hook:";
 
-/// Start the shell, wait for it, and turn a non-zero exit into the error that names
-/// which hook it was. The one place this module spawns a process.
-///
-/// The shell is put in a process group of its own before it starts, so that everything
-/// it starts is one identifier afterwards. Three outcomes follow from what that group
-/// holds once the shell has exited:
-///
-/// - it is empty, which is what an ordinary hook leaves, and there is nothing to record;
-/// - it is not empty and the hook succeeded, so the group is `owner`'s to write down;
-/// - it is not empty and something went wrong, so the group is stopped.
-///
-/// A hook that failed is in the third case whatever it left running. The operation is
-/// about to be refused and its caller will see an error, and leaving a process behind
-/// under an error is the shape this seam exists to rule out.
-///
-/// # Why the hook is given no terminal input
-///
-/// A process in a group of its own is not the terminal's foreground group, so a read
-/// from the terminal stops it with `SIGTTIN` rather than answering it — and a stopped
-/// hook is a lifecycle command that never returns. End of file is the honest answer, and
-/// it is the one [`crate::runtime::run`] already gives a tether for the same reason. A
-/// hook that prompted was not interactive before this either: its output is read through
-/// a pipe and appears only once it has exited, so the question was never on the screen
-/// when the answer was wanted.
 fn execute(
     phase: Phase,
     command: &str,
@@ -611,10 +386,6 @@ fn execute(
     }
 }
 
-/// Put the hook's shell in a process group of its own.
-///
-/// Zero means "a new group, whose identifier is this child's own identifier", which is
-/// what [`crate::runtime::run`] already asks for a tether.
 #[cfg(unix)]
 fn grouped(command: &mut Command) {
     use std::os::unix::process::CommandExt as _;
@@ -622,17 +393,9 @@ fn grouped(command: &mut Command) {
     command.process_group(0);
 }
 
-/// A host with no process groups starts the shell as it always did.
 #[cfg(not(unix))]
 fn grouped(_command: &mut Command) {}
 
-/// The group the shell was put in, and nothing on a host that has none.
-///
-/// The identifier is the child's own, which is what [`grouped`] asked the system for.
-/// The four identifiers that are never a target are never an answer either: a group
-/// this process made is not group zero, not the system, and not the group this process
-/// or its caller is in. Asking anyway is a cheap way of never recording one of them,
-/// and a machine that somehow answered with one is told about rather than acted on.
 #[cfg(unix)]
 fn group_of(child: &Child) -> Option<u32> {
     let pgid = child.id();
@@ -648,28 +411,14 @@ fn group_of(_child: &Child) -> Option<u32> {
     None
 }
 
-/// Stop one group with the ladder every other teardown uses, and answer whether it has
-/// gone.
 fn stop_group(pgid: u32) -> bool {
     stop::processes(&stop::Live, &[Target::Group(pgid)], stop::GRACE).is_clear()
 }
 
-/// The digest an approval records, as text.
 fn digest(command: &str) -> Result<String> {
     fingerprint::compute_command(command).map(|value: Digest| value.to_string())
 }
 
-/// How a project is named in the file: its path, resolved, as text.
-///
-/// Resolved because the two sides write it differently and have to agree. `nodal init`
-/// is given the directory a person typed, which is usually `.`; a reclaim is given the
-/// project row's root, which is what `git rev-parse --show-toplevel` said. Both name one
-/// directory, and an approval keyed by the text as typed would be an approval the other
-/// side never finds.
-///
-/// Through [`paths::resolve`], which is the one place a path is normalised, rather than
-/// a rule of this file's own. A project since deleted resolves as far as it exists,
-/// which is still a key that matches itself.
 fn key_of(project: &Path) -> String {
     paths::resolve(project).to_string_lossy().into_owned()
 }
@@ -688,7 +437,6 @@ mod tests {
     use crate::runtime::stop::{Live, Signals as _, Target};
     use crate::{Error, Result};
 
-    /// A context with both directories somewhere that does not matter.
     fn sample() -> super::Context {
         super::Context {
             source: "/p".into(),
@@ -752,7 +500,6 @@ mod tests {
         let resolved = context.resolved();
         assert_eq!(resolved.source, std::fs::canonicalize(&real).unwrap());
         assert_eq!(resolved.root, std::fs::canonicalize(real.join("home")).unwrap());
-        // And the values a hook is given all come from those two.
         let vars = resolved.vars();
         let named = |name: &str| {
             vars.iter().find(|(key, _)| *key == name).map(|(_, value)| value.clone()).unwrap()
@@ -769,7 +516,6 @@ mod tests {
         std::fs::create_dir_all(&real).unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
 
-        // `pre_new` is told about a home nothing has made yet.
         let context =
             super::Context { source: link.clone(), root: link.join("unmade"), ..sample() };
         let resolved = context.resolved();
@@ -784,28 +530,18 @@ mod tests {
         assert!(names.contains(&"NODAL_ROOT") && names.contains(&"NODAL_SOURCE"));
     }
 
-    /// A shell line that backgrounds a process which outlives the shell, and writes that
-    /// process's identifier into `record`.
-    ///
-    /// The whole background list is redirected, so that nothing holds the pipes the hook
-    /// output is read from open. Otherwise this would wait five minutes rather than
-    /// assert anything.
     fn backgrounds(record: &Path) -> String {
         format!("( exec sleep 300 ) >/dev/null 2>&1 & printf %s \"$!\" > {}", record.display())
     }
 
-    /// The process the line above backgrounded.
     fn left_behind(record: &Path) -> u32 {
         std::fs::read_to_string(record).unwrap().trim().parse().unwrap()
     }
 
-    /// Whether a process is still there, asked the way [`super::stop`] asks it.
     fn alive(pid: u32) -> bool {
         Live.alive(Target::Process(pid))
     }
 
-    /// An owner that cannot write the row, which is what a registry failure looks like
-    /// from here.
     struct Refuses;
 
     impl Ownership for Refuses {
@@ -814,7 +550,6 @@ mod tests {
         }
     }
 
-    /// An owner that accepts, and keeps what it was handed.
     #[derive(Default)]
     struct Accepts(Cell<Option<u32>>);
 
@@ -857,8 +592,6 @@ mod tests {
         let Some(pgid) = owner.0.get() else { panic!("the surviving group was not handed over") };
         let child = left_behind(&record);
         assert!(alive(child), "a recorded group was stopped anyway");
-        // The identifier is a group, and it is the one the child is in: signalling it
-        // reaches the child, which is the whole claim the row makes.
         assert!(Live.alive(Target::Group(pgid)), "the identifier is not a live group");
         assert!(super::stop_group(pgid), "the group would not stop");
         assert!(!alive(child), "the group did not hold the child");

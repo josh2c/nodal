@@ -17,7 +17,6 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use nodal_core::git::integration::{Divergence, Integration, Reason};
 use nodal_core::model::base::Provenance;
@@ -33,10 +32,10 @@ use nodal_core::output::view::verdict::{Behind, RowKind, Verdict, WorktreeRow};
 use nodal_core::output::view::{
     Arrival, BaseList, BaseRow, Created, Done, EnvLine, EventLog, Exclusion, Explained, Freshness,
     Holder, HolderState, InitReport, Invalidation, Origin, PortLine, Ps, Remote, Running,
-    SharedResource, StandInLine, Status, ToolSessions, UnitDetail, UnitList, UnitRow, WorkTree,
+    StandInLine, ToolSessions, UnitDetail, UnitList, UnitRow, WorkTree,
 };
 use nodal_core::output::view::{Disk, Snapshot, Taker, Unmeasured};
-use nodal_core::output::{Format, Render, render, watch};
+use nodal_core::output::{Format, Render, render};
 use nodal_core::recipe::change;
 use nodal_core::recipe::gap::{Gap, GapKey};
 use nodal_core::runtime::attribute::{Attributed, Confidence, Kind, Note, Source};
@@ -287,27 +286,6 @@ fn history() -> Vec<Event> {
             raw_ref: None,
         },
     ]
-}
-
-fn status() -> Status {
-    Status {
-        now: now(),
-        project: ProjectName::parse("project").expect("one line"),
-        host: HostName::parse("laptop").expect("a host name"),
-        units: units(),
-        shared: vec![
-            SharedResource {
-                name: String::from("supabase stack"),
-                detail: Some(String::from("10 containers")),
-                disk_bytes: None,
-            },
-            SharedResource {
-                name: String::from("pnpm store"),
-                detail: None,
-                disk_bytes: Some(2_400_000_000),
-            },
-        ],
-    }
 }
 
 fn base_list() -> BaseList {
@@ -910,11 +888,6 @@ fn base_list_renders_both_ways() {
 }
 
 #[test]
-fn status_renders_both_ways() {
-    both("status", &status());
-}
-
-#[test]
 fn init_report_renders_both_ways() {
     both("init_report", &init_report());
 }
@@ -964,73 +937,6 @@ fn a_pushed_unit_renders_both_ways() {
     both("done", &report);
 }
 
-// --------------------------------------------------------------- the stream
-
-/// A source that answers from a fixed list, which is what makes the stream's output a
-/// snapshot rather than a timing-dependent capture.
-struct Answers {
-    answers: Vec<Status>,
-    next: usize,
-}
-
-impl watch::Source for Answers {
-    type Item = Status;
-
-    fn poll(&mut self) -> nodal_core::Result<Status> {
-        let answer = self.answers.get(self.next).cloned().unwrap_or_else(status);
-        self.next += 1;
-        Ok(answer)
-    }
-}
-
-#[test]
-fn the_status_stream_is_one_document_per_line_and_repeats_nothing() {
-    let first = status();
-    // The same answer, taken two seconds later. The clock moved; the state did not, so
-    // this must not reach the wire — otherwise polling would emit a frame every tick.
-    let mut ticked = status();
-    ticked.now = at("2026-09-06T14:22:02Z");
-    // A unit went away. That is news.
-    let mut moved = status();
-    moved.now = at("2026-09-06T14:22:04Z");
-    moved.units.swap_remove(1);
-    let answers = vec![first, ticked, moved];
-
-    let mut source = Answers { answers: answers.clone(), next: 0 };
-    let mut out = Vec::new();
-    let options = watch::Options {
-        interval: Duration::ZERO,
-        max_polls: Some(answers.len().try_into().expect("three fits in a u64")),
-    };
-    let report = watch::run(&mut source, &mut out, options).expect("the fixed source answers");
-
-    assert_eq!(report.polls, 3, "every tick asks");
-    assert_eq!(report.frames, 2, "only the clock moving is not news");
-    let text = String::from_utf8(out).expect("NDJSON is UTF-8");
-    for line in text.lines() {
-        serde_json::from_str::<serde_json::Value>(line).expect("every line is one document");
-    }
-    check("status_stream.ndjson", &text);
-}
-
-/// The stream and `--json` must stay the same document, or a consumer cannot use one
-/// reader for both. Compared as values, since one is pretty and the other is compact.
-#[test]
-fn a_frame_is_the_same_document_as_json_output() {
-    let status = status();
-    let pretty: serde_json::Value =
-        serde_json::from_str(&render(&status, Format::Json).expect("the value encodes"))
-            .expect("valid JSON");
-    let mut stream = watch::Stream::new();
-    let frame = stream.frame(&status).expect("the value encodes").expect("the first frame");
-    let compact: serde_json::Value = serde_json::from_str(&frame).expect("valid JSON");
-    assert_eq!(pretty, compact);
-}
-
-/// Snapshot files are only useful if nothing else writes them. This is the guard: a
-/// renamed test that leaves its old file behind, or a file no test compares, fails here.
-/// It is skipped while snapshots are being rewritten, because the other tests are then
-/// creating the very files it counts.
 #[test]
 fn every_snapshot_file_is_claimed_by_a_test() {
     if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
@@ -1061,9 +967,6 @@ fn every_snapshot_file_is_claimed_by_a_test() {
         "ps.txt",
         "ps_unreadable.json",
         "ps_unreadable.txt",
-        "status.json",
-        "status.txt",
-        "status_stream.ndjson",
         "unit_detail.json",
         "unit_detail.txt",
         "unit_detail_adopted.json",

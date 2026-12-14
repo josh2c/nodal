@@ -1,34 +1,14 @@
 //! The Git facade: every `git` invocation Nodal makes goes through this type.
-//!
-//! Nodal talks to Git through its command line rather than a library, so refs, hooks and
-//! config behave exactly as the user's own tools see them. A unit is an independent
-//! repository. Nodal creates a worktree in one case only, and it is not for a unit: the
-//! Claude Code provider hook makes Claude's own worktree in a repository that is not a
-//! Nodal project, because refusing there ends the session. This facade otherwise detects
-//! linked worktrees so operations do not damage the repository they share, and reclaim
-//! may run `git worktree remove` after the person confirms.
 
-pub mod branches;
-pub mod carry;
-pub mod cmd;
-pub mod fetched;
-pub mod history;
-pub mod host;
-pub mod ignored;
-pub mod integration;
-pub mod layout;
-pub mod merge;
-pub mod oid;
-pub mod outside;
-pub mod preflight;
-pub mod push;
-pub mod refs;
-pub mod remote;
-pub mod scrub;
-pub mod snapshot;
+mod ops;
+mod plumbing;
 pub mod status;
-pub mod tree;
-pub mod worktree;
+
+pub use crate::git::ops::{carry, merge, scrub, snapshot, worktree};
+pub use crate::git::plumbing::{
+    branches, cmd, fetched, history, host, ignored, integration, layout, oid, outside, preflight,
+    push, refs, remote, tree,
+};
 
 use std::path::{Path, PathBuf};
 
@@ -70,11 +50,6 @@ impl Git {
     }
 
     /// Open a repository at `root` without asking Git whether it is one.
-    ///
-    /// [`Git::open`] spends a `git` invocation to answer a question the next invocation
-    /// answers anyway. A reader that is about to run a command, and that reports what
-    /// that command said, uses this instead: the list asks about ten homes and pays for
-    /// one process each rather than two.
     #[must_use]
     pub fn at(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
@@ -87,10 +62,6 @@ impl Git {
     }
 
     /// Where this checkout keeps its Git state, and whether it shares it with another.
-    ///
-    /// An ordinary checkout is answered from the shape on disk and costs no process at
-    /// all ([`worktree::ordinary`]). Every home Nodal makes has that shape, and the
-    /// list asks this of every home on every command; anything else is asked of Git.
     ///
     /// # Errors
     /// [`Error::Git`] when `git rev-parse` failed.
@@ -118,9 +89,6 @@ impl Git {
     }
 
     /// The root of this checkout's working tree.
-    ///
-    /// A command run in a subdirectory of a project is a command about the project, so
-    /// every operation resolves the directory it was given to this before it acts.
     ///
     /// # Errors
     /// [`Error::Git`] when the checkout is bare and has no working tree.
@@ -161,10 +129,6 @@ impl Git {
 
     /// The tree object each of these commits names, in the order they were given.
     ///
-    /// One process for the whole list ([`tree::of`]). Two commits with one tree are the
-    /// same content under two identifiers, which is what a rewritten history leaves and
-    /// what [`crate::lifecycle::assess`] reports.
-    ///
     /// # Errors
     /// [`Error::Git`] when a commit could not be resolved, [`Error::GitOid`] on
     /// unreadable output.
@@ -173,9 +137,6 @@ impl Git {
     }
 
     /// List the tree at a revision. `recursive` walks subtrees; `paths` limits the walk.
-    ///
-    /// One call of this is what a workspace fingerprint is built from
-    /// (`docs/contracts.md`, fingerprint inputs).
     ///
     /// # Errors
     /// [`Error::Git`] when the revision is unknown, [`Error::GitParse`] on an unreadable
@@ -194,10 +155,6 @@ impl Git {
 
     /// Read the working tree's status, untracked files included, ignored files excluded.
     ///
-    /// Submodules are reported however this repository is configured to report them,
-    /// which is what every reading of "is this tree dirty" wants: a person who told Git
-    /// to ignore a submodule has said what they mean by dirty.
-    ///
     /// # Errors
     /// [`Error::Git`] when `git status` failed, [`Error::GitParse`] on an unreadable record.
     pub fn status(&self) -> Result<status::Summary> {
@@ -207,20 +164,12 @@ impl Git {
     /// The same, with every submodule reported whatever the configuration says to ignore
     /// about it.
     ///
-    /// One caller: [`carry`], which is not asking whether the tree is dirty but whether
-    /// it can reproduce everything the tree holds. A submodule hidden by
-    /// `submodule.<name>.ignore` or `diff.ignoreSubmodules` still holds the work it
-    /// holds, and a carry that could not see it would claim to have copied work it had
-    /// silently left behind. `--ignore-submodules=none` on the command line overrides
-    /// both settings, which is the only way to ask this question.
-    ///
     /// # Errors
     /// As [`Git::status`].
     pub fn status_of_submodules_too(&self) -> Result<status::Summary> {
         self.status_reading(&["--ignore-submodules=none"])
     }
 
-    /// One `git status`, with whatever the caller adds to the flags every reading uses.
     fn status_reading(&self, extra: &[&str]) -> Result<status::Summary> {
         let mut args = vec!["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"];
         args.extend_from_slice(extra);
@@ -231,9 +180,6 @@ impl Git {
     /// Where the checked-out branch stands against `base`: how far it has moved, and
     /// what merging it into `base` would do.
     ///
-    /// This is what a list reports as a unit's integration. It reads history and trees
-    /// and writes nothing a `git gc` does not collect.
-    ///
     /// # Errors
     /// [`Error::Git`] when `base` is not a revision this repository has,
     /// [`Error::GitParse`] when a count or a tree identifier could not be read.
@@ -242,10 +188,6 @@ impl Git {
     }
 
     /// The commits in `range`, newest first, at most `limit` of them.
-    ///
-    /// The limit is the reader's, not the range's: a ledger prints a few lines about a
-    /// sibling and says how many it left out, and the count it says that with comes
-    /// from `git rev-list` rather than from the length of this answer.
     ///
     /// # Errors
     /// [`Error::Git`] when the range is not one this repository has,
@@ -277,9 +219,6 @@ impl Git {
     }
 
     /// Which of `paths` this repository tracks, asked once for the whole set.
-    ///
-    /// A tracked file is one a write would put in a commit, so it is the question that
-    /// decides whether Nodal may write in a file it did not create.
     ///
     /// # Errors
     /// [`Error::Git`] when `git ls-files` failed, [`Error::GitEncoding`] when a path is
@@ -322,9 +261,6 @@ impl Git {
     /// its tip was committed, what upstream it names, and whether that upstream is
     /// gone.
     ///
-    /// One process for the whole repository. This is what the branch audit reads, where
-    /// [`Git::branches`] would cost a second pass to date every ref.
-    ///
     /// # Errors
     /// [`Error::Git`] when `git for-each-ref` failed, [`Error::GitParse`] on a record
     /// that could not be read.
@@ -333,9 +269,6 @@ impl Git {
     }
 
     /// The names of every local branch `base` already holds.
-    ///
-    /// One process for the whole repository. A `base` this repository does not have
-    /// holds nothing.
     ///
     /// # Errors
     /// [`Error::GitEncoding`] when a name is not UTF-8.
@@ -429,17 +362,6 @@ impl Git {
     /// The commits this repository last saw on any remote, as the tips of its own
     /// remote-tracking refs.
     ///
-    /// **A reading and never a proof.** These refs are written when this repository fetches
-    /// or pushes and nothing corrects them afterwards, so a branch deleted on the remote is
-    /// still reachable from one of them. A caller may say "this checkout has seen these
-    /// commits on a remote"; it may not say "a remote holds them". The reading that earns the
-    /// second is what a witness vouches for
-    /// ([`crate::doctor::unique::believed`]), and the destructive paths ask that one.
-    ///
-    /// It exists so that the report surfaces which need the weaker reading name the refs they
-    /// rested on rather than asking for the `--remotes` namespace, which is the construction
-    /// [`crate::git::outside`] exists to refuse. One `for-each-ref`.
-    ///
     /// # Errors
     /// [`Error::Git`] when `git for-each-ref` failed.
     pub fn seen_on_remotes(&self) -> Result<Vec<Oid>> {
@@ -447,11 +369,6 @@ impl Git {
     }
 
     /// The names of the refs of this repository that reach any of `commits`.
-    ///
-    /// A naming and never a proof: [`Git::held`] is what says a second copy exists, and
-    /// this says what the repository holding it calls the ref. One process, and a
-    /// reading that failed is no name rather than an error, because a name nobody could
-    /// read is not a reason to refuse anything.
     #[must_use]
     pub fn reaching(&self, commits: &[Oid], limit: usize) -> Vec<String> {
         refs::reaching(&self.root, commits, limit)
@@ -459,31 +376,13 @@ impl Git {
 
     /// Every ref this repository has, sorted by name.
     ///
-    /// One process. A tip is a commit this object store holds, which is what a proof
-    /// that another copy of the work exists is built from.
-    ///
     /// # Errors
     /// [`Error::Git`] when `git for-each-ref` failed.
     pub fn all_refs(&self) -> Result<Vec<refs::Ref>> {
         refs::all(&self.root)
     }
 
-    /// Commits of `rev` that none of `held` reaches, newest first.
-    ///
-    /// The caller says what counts as held. See [`outside`] for why a uniqueness proof
-    /// may not ask this of `refs/remotes/` instead.
-    ///
-    /// # Errors
-    /// [`Error::Git`] when `rev` is unknown.
-    pub fn commits_outside(&self, rev: &str, held: &[Oid]) -> Result<Vec<Oid>> {
-        outside::commits(&self.root, rev, held)
-    }
-
     /// Which of `wanted` a ref of this repository reaches.
-    ///
-    /// This is what "another copy of the work is here" means, and the object being in
-    /// the store is not it: an object no ref reaches is what `git gc` removes. Ask this
-    /// wherever a second copy weakens a refusal. See [`outside`].
     ///
     /// # Errors
     /// [`Error::Git`] when `rev-list` failed.
@@ -493,12 +392,6 @@ impl Git {
 
     /// Which of `wanted` this repository reaches from a ref it keeps of its own accord.
     ///
-    /// [`Git::held`] with `refs/remotes/*` left out, and that is the reading a second copy
-    /// rests on. Those refs are this repository's record of a fetch or a push, and one
-    /// `git fetch --prune` deletes one the moment the remote drops the branch. A commit
-    /// held only under one of them is a copy an ordinary command takes away
-    /// ([`outside::owned`]).
-    ///
     /// # Errors
     /// [`Error::Git`] when `rev-list` failed.
     pub fn owned(&self, wanted: &[Oid]) -> Result<Reaches> {
@@ -507,8 +400,6 @@ impl Git {
 
     /// How many objects behind `commits` this repository has not got, walking only what
     /// those commits add over `boundary`.
-    ///
-    /// A commit being here is not the work being here ([`outside::missing_objects`]).
     ///
     /// # Errors
     /// [`Error::Git`] when `rev-list` failed.
@@ -535,11 +426,6 @@ impl Git {
 
     /// Which of `wanted` this repository's object store has, at no traversal cost.
     ///
-    /// One process, and a weaker fact than [`Git::held`]. Ask this only where the caller
-    /// already knows what reaches the object — because it read the identifiers out of
-    /// this repository's own refs, or because its next question is a reachability
-    /// question that narrows the answer further.
-    ///
     /// # Errors
     /// [`Error::Git`] when `rev-list` failed.
     pub fn stores(&self, wanted: &[Oid]) -> Result<Vec<Oid>> {
@@ -547,9 +433,6 @@ impl Git {
     }
 
     /// Which of `revs` none of `held` reaches. One process for all of them.
-    ///
-    /// A revision that comes back is one no commit in `held` has in its history. This is
-    /// how a clone of a remote is asked whether another clone's ref is still on it.
     ///
     /// # Errors
     /// [`Error::Git`] when a revision is unknown.
@@ -566,9 +449,6 @@ impl Git {
     }
 
     /// The refspecs a remote fetches with, in the order the config lists them.
-    ///
-    /// A clone that fetches one branch cannot say that another branch is gone, so a
-    /// uniqueness proof reads this before it lets a clone testify about a remote.
     ///
     /// # Errors
     /// [`Error::GitEncoding`] when a refspec is not UTF-8.
@@ -645,8 +525,6 @@ impl Git {
 
     /// Delete refs on a remote, and answer with the ones that were Nodal's to delete.
     ///
-    /// A name outside [`refs::NAMESPACE`] is dropped rather than sent.
-    ///
     /// # Errors
     /// [`Error::Git`] when the remote refused the deletion.
     pub fn delete_remote_refs(&self, remote: &str, names: &[String]) -> Result<Vec<String>> {
@@ -664,9 +542,6 @@ impl Git {
 
     /// Fetch one revision out of a repository on this machine, by path.
     ///
-    /// Objects only: nothing of the other repository's working tree, index or refs
-    /// comes across. This is how a base reaches a commit its remote does not have yet.
-    ///
     /// # Errors
     /// [`Error::Git`] when the path is not a repository or does not have the revision,
     /// [`Error::InvalidValue`] when the path is not UTF-8.
@@ -676,25 +551,6 @@ impl Git {
     }
 
     /// Copy refs out of a repository on this machine, by path.
-    ///
-    /// This is how a home learns what the person's own checkout knows. The refspecs are
-    /// the caller's ([`refs::MIRROR_ORIGIN`], [`refs::MIRROR_HEADS`]); the objects those
-    /// refs need come with them, and nothing of the other repository's working tree or
-    /// index does.
-    ///
-    /// No network. The source is a path, the transport is the filesystem, and a
-    /// repository whose `origin` is unreachable refreshes from the checkout beside it
-    /// exactly as well as one whose `origin` answers.
-    ///
-    /// Pruning, and that is the half that is easy to leave out. Without one, a branch
-    /// the checkout no longer has stays in the copy for ever, and the copy stops being a
-    /// reading of the checkout and becomes the union of every reading ever taken. With
-    /// one, what the home holds under a refspec is what the checkout holds under it,
-    /// including nothing at all.
-    ///
-    /// This is safe only because the destinations are Nodal's own namespaces
-    /// ([`refs::CHECKOUT`], [`refs::ORIGIN`]). A prune aimed at `refs/remotes/origin/*`
-    /// would delete the home's own record of what it has pushed.
     ///
     /// # Errors
     /// [`Error::Git`] when the path is not a repository or a refspec was refused,
@@ -708,18 +564,9 @@ impl Git {
 
     /// The branch HEAD is on and the commit it is at, in one invocation.
     ///
-    /// `None` for a detached HEAD and for a branch that has no commit yet. Both are
-    /// answers rather than failures: a create reading this off a person's checkout
-    /// falls back to the base's own HEAD when it gets one.
-    ///
-    /// One process rather than two, because this is read on every create and the create
-    /// is what `ci/measure.sh` holds a ceiling over.
-    ///
     /// # Errors
     /// [`Error::GitOid`] when the resolved id could not be read.
     pub fn head_position(&self) -> Result<Option<(String, Oid)>> {
-        // No `--verify`: it takes one revision, and this asks for two readings of one.
-        // A repository with no commit yet exits non-zero here and is the `None` below.
         let args = ["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"];
         let output = cmd::run(&self.root, &args)?;
         if !output.ok() {
@@ -732,11 +579,6 @@ impl Git {
     }
 
     /// The tracked paths that differ from HEAD, in the index or the tree, by name.
-    ///
-    /// The reading an install is held to: what a tool wrote where Git tracks. Untracked
-    /// paths are not read at all, so an install's `node_modules` of fifty thousand files
-    /// costs this nothing. The names are for the refusal; [`Git::reset_to_head`] is what
-    /// puts them back.
     ///
     /// # Errors
     /// As [`Git::status`].
@@ -755,9 +597,6 @@ impl Git {
     /// Put every tracked path back as HEAD has it: a changed file to its content, a
     /// staged addition and the new name of a rename removed. Untracked paths stay.
     ///
-    /// One fixed command rather than a `checkout` of named paths, which git refuses whole
-    /// when one of the names is not in HEAD, as a staged addition is not.
-    ///
     /// # Errors
     /// [`Error::Git`] when Git refused.
     pub fn reset_to_head(&self) -> Result<()> {
@@ -766,9 +605,6 @@ impl Git {
     }
 
     /// Put the working tree at a revision, with HEAD detached at it.
-    ///
-    /// Detached rather than on a branch because a base is a substrate and not a piece
-    /// of work: the branch is made in the unit home that is cloned from it.
     ///
     /// # Errors
     /// [`Error::Git`] when the revision is unknown or the checkout failed.
@@ -793,11 +629,6 @@ impl Git {
 
     /// Whether a commit is really in this repository's object database.
     ///
-    /// Not [`Git::rev_parse_opt`]: given a full object id, `git rev-parse --verify`
-    /// answers from the text alone and says yes for an object the repository has never
-    /// had. Asking for `<rev>^{commit}` makes it read the object, which is the question
-    /// a fetch is decided by.
-    ///
     /// # Errors
     /// [`Error::GitSpawn`] when `git` could not be started.
     pub fn has_commit(&self, rev: &str) -> Result<bool> {
@@ -807,9 +638,6 @@ impl Git {
     }
 
     /// The top of the working tree this repository is a checkout of.
-    ///
-    /// Nodal keys a project by its top level, so two commands run in two directories of
-    /// one repository name one project rather than two.
     ///
     /// # Errors
     /// [`Error::Git`] when `git rev-parse` failed, [`Error::GitEncoding`] when the path
@@ -822,9 +650,6 @@ impl Git {
 
     /// Every worktree this repository has, the main one included.
     ///
-    /// This is a read. `git worktree list` states what the repository already records
-    /// and changes nothing, which is why `nodal doctor` may call it.
-    ///
     /// # Errors
     /// [`Error::Git`] when `git worktree list` failed, [`Error::GitEncoding`] when its
     /// output is not UTF-8.
@@ -834,9 +659,6 @@ impl Git {
 
     /// Remove a linked worktree of this repository.
     ///
-    /// Reclaim is the only caller, and only after the person confirmed. Nodal never
-    /// removes a worktree it did not make on its own.
-    ///
     /// # Errors
     /// [`Error::Git`] when Git refused, [`Error::GitEncoding`] when the path is not UTF-8.
     pub fn remove_worktree(&self, path: &Path) -> Result<()> {
@@ -844,10 +666,6 @@ impl Git {
     }
 
     /// Make a linked worktree of this repository at `path`, on a new branch.
-    ///
-    /// The Claude Code provider hook is the only caller. It answers a session in a
-    /// repository that is not a Nodal project with the worktree Claude Code would have
-    /// made for itself, because refusing there ends the session.
     ///
     /// # Errors
     /// [`Error::Git`] when Git refused, [`Error::GitEncoding`] when the path is not
@@ -877,9 +695,6 @@ impl Git {
     }
 
     /// Commit everything this repository holds to a ref, without touching its index.
-    ///
-    /// The safety net `nodal reclaim --force` takes before it removes a home
-    /// ([`snapshot`]). `None` when the repository has no commit to build on.
     ///
     /// # Errors
     /// [`Error::Git`] when a plumbing command failed, [`Error::Io`] when the temporary
@@ -920,14 +735,6 @@ impl Git {
     /// As [`merge::rebase`].
     pub fn rebase(&self, onto: &Oid) -> Result<merge::Outcome> {
         merge::rebase(&self.root, &self.git_dir()?, onto)
-    }
-
-    /// Carry on a rebase whose conflicts a person has resolved.
-    ///
-    /// # Errors
-    /// As [`merge::resume`].
-    pub fn resume_rebase(&self) -> Result<merge::Outcome> {
-        merge::resume(&self.root, &self.git_dir()?)
     }
 
     /// Stop a rebase and put the branch back where it was.
@@ -986,14 +793,6 @@ impl Git {
         merge::fast_forward(&self.root, branch, to)
     }
 
-    /// Put a local branch back at the commit it pointed at.
-    ///
-    /// # Errors
-    /// As [`merge::restore`].
-    pub fn restore_branch(&self, branch: &str, to: &Oid) -> Result<()> {
-        merge::restore(&self.root, branch, to)
-    }
-
     /// Fetch one branch of a repository on this machine onto a ref of Nodal's own.
     ///
     /// # Errors
@@ -1013,12 +812,6 @@ impl Git {
 
 /// Clone a remote into `destination`, which must not exist.
 ///
-/// This is how the first base of a project is made. The credentials are the ones the
-/// user's own `git` would use — a helper, an agent, or a token in the environment —
-/// because [`cmd::run`] adds nothing but the two settings that stop Git prompting and
-/// taking optional locks. Nothing is read out of the user's checkout: a base is a clone
-/// of the remote, so no uncommitted or local-only state can reach one.
-///
 /// # Errors
 /// [`Error::Io`] when the parent directory could not be made, [`Error::InvalidValue`]
 /// when `destination` is not UTF-8, [`Error::Git`] when the clone failed.
@@ -1029,8 +822,6 @@ pub fn clone(url: &str, destination: &Path) -> Result<Git> {
     Git::open(destination)
 }
 
-/// A path as an argument. Git takes bytes, but the one seam takes `&str`, so a path
-/// that is not UTF-8 is refused here rather than mangled on the way through.
 fn text_of(path: &Path) -> Result<&str> {
     path.to_str().ok_or_else(|| Error::InvalidValue {
         kind: "path",

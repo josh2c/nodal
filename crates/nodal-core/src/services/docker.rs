@@ -1,27 +1,4 @@
 //! The one place in `nodal-core` that spawns `docker`.
-//!
-//! Every caller builds an argument list and hands it here, so mocking the tool is a
-//! single seam (`docs/code-structure.md`). Nothing here interprets a container beyond
-//! decoding what `docker inspect` writes.
-//!
-//! A machine with no Docker, and a machine whose daemon this account may not reach, are
-//! ordinary conditions rather than failures: Nodal is a tool for working on a project,
-//! and a person who has no containers still wants an answer from the commands that read
-//! them. So [`survey`] reports [`Survey::Unavailable`] with the reason, and the caller
-//! turns that into a note. Only a daemon that answers and then writes something
-//! unreadable is an error.
-//!
-//! The same rule holds for what a machine has left behind. [`leftovers`] reads the
-//! containers that have exited and the volumes nothing refers to, so `nodal doctor` can
-//! report them with a size. [`leftovers`] only reads: `docker ps`, `docker inspect` and
-//! `docker system df` are the three commands it runs, and each one only answers.
-//! [`remove`] is the module's one destructive call, it belongs to `nodal reclaim`, and
-//! doctor never reaches it.
-//!
-//! Two labels are the contract a container carries: [`UNIT_LABEL`] and [`ENV_LABEL`].
-//! Every container Nodal starts carries both, which is what makes attribution certain
-//! rather than inferred. A container Nodal did not start carries neither, and is
-//! attributed by the home it mounts, if it mounts one.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -38,7 +15,6 @@ pub const UNIT_LABEL: &str = "nodal.unit";
 /// The label a container carries to say which materialisation it serves.
 pub const ENV_LABEL: &str = "nodal.environment";
 
-/// The program this module runs.
 const PROGRAM: &str = "docker";
 
 /// What one `docker` invocation produced.
@@ -62,11 +38,10 @@ impl Output {
 
 /// Where container facts come from.
 pub trait Docker {
-    /// Run `docker` with these arguments and return what it produced, whatever the exit
-    /// code: a non-zero exit is an answer here, not a failure.
+    /// Execute `docker` with `args`.
     ///
     /// # Errors
-    /// [`Error::ToolSpawn`] when the `docker` binary could not be started.
+    /// [`crate::Error::ToolSpawn`] when spawning `docker` fails.
     fn run(&self, args: &[&str]) -> Result<Output>;
 }
 
@@ -131,9 +106,6 @@ pub fn survey(docker: &dyn Docker) -> Result<Survey> {
     };
     let ids: Vec<&str> = listed.stdout.lines().map(str::trim).filter(|id| !id.is_empty()).collect();
     let mut containers = Vec::new();
-    // A machine can have more containers than one command line holds, and how many is
-    // not Nodal's to decide, so the ids are inspected a batch at a time rather than
-    // capped. Every container is still reported.
     for batch in ids.chunks(BATCH) {
         let mut args = vec!["inspect", "--format", "{{json .}}"];
         args.extend(batch.iter().copied());
@@ -157,12 +129,6 @@ pub struct Removed {
 }
 
 /// Remove containers by name, stopping them first.
-///
-/// `docker rm --force` is one call rather than a stop and then a remove, because the
-/// two-call form has a window in between: a container that exits on its own between
-/// them makes the second call fail on a container that is already the state that was
-/// wanted. Removing one that is not there is not a failure either — the name is simply
-/// not in the answer.
 ///
 /// # Errors
 /// [`Error::Tool`] only for a failure that is not the daemon being unreachable, which
@@ -193,14 +159,8 @@ pub fn remove(docker: &dyn Docker, names: &[String]) -> Result<Removed> {
     Ok(removed)
 }
 
-/// How many containers one `docker inspect` is asked about. An identifier is 64
-/// characters, so a batch is about 16 kB of arguments whatever the machine is running.
 const BATCH: usize = 200;
 
-/// One invocation: its output when it worked, and the reason when it did not.
-///
-/// A binary that is not installed and a daemon that refuses are one answer here, so the
-/// caller has one thing to say rather than two.
 fn run(docker: &dyn Docker, args: &[&str]) -> Result<std::result::Result<Output, String>> {
     match docker.run(args) {
         Err(Error::ToolSpawn { .. }) => Ok(Err(String::from("docker is not installed"))),
@@ -210,7 +170,6 @@ fn run(docker: &dyn Docker, args: &[&str]) -> Result<std::result::Result<Output,
     }
 }
 
-/// Why an invocation that ran did not work, as one line.
 fn reason(output: &Output) -> String {
     let first = output.stderr.lines().next().unwrap_or("").trim();
     if first.is_empty() {
@@ -223,20 +182,12 @@ fn reason(output: &Output) -> String {
 /// The containers in the output of `docker inspect --format '{{json .}}'`, which writes
 /// one JSON document per line.
 ///
-/// Kept apart from the running so that the decoding is tested on every host, not only on
-/// one that has a daemon.
-///
 /// # Errors
 /// [`Error::Tool`] when a line is not the document `docker inspect` documents.
 pub fn containers_in(text: &str) -> Result<Vec<Container>> {
     text.lines().filter(|line| !line.trim().is_empty()).map(one).collect()
 }
 
-/// One line of `docker inspect` output as a container.
-///
-/// A document that cannot be read is reported by its position and by nothing else. The
-/// full output of `docker inspect` holds every container's environment, so neither the
-/// line nor a decoder's message about it may reach an error, a log or a screen.
 fn one(line: &str) -> Result<Container> {
     let inspected: Inspected = serde_json::from_str(line).map_err(|error| Error::Tool {
         program: String::from(PROGRAM),
@@ -244,9 +195,6 @@ fn one(line: &str) -> Result<Container> {
         dir: PathBuf::from("."),
         code: Some(0),
         put_back: Vec::new(),
-        // The standard output stays empty, and deliberately so: `docker inspect` writes
-        // every container's environment there, and the reason below is the whole of
-        // what may be said about this document.
         output: Box::new(crate::error::Streams {
             stdout: String::new(),
             stderr: format!("a container document could not be read at column {}", error.column()),
@@ -259,7 +207,6 @@ fn one(line: &str) -> Result<Container> {
     })
 }
 
-/// The part of `docker inspect` output this module reads.
 #[derive(Debug, Deserialize)]
 struct Inspected {
     /// The container name, which Docker writes with a leading slash.
@@ -273,7 +220,6 @@ struct Inspected {
     mounts: Vec<InspectedMount>,
 }
 
-/// The configuration of an inspected container.
 #[derive(Debug, Default, Deserialize)]
 struct InspectedConfig {
     /// The labels, which Docker writes as null when there are none.
@@ -281,7 +227,6 @@ struct InspectedConfig {
     labels: Option<BTreeMap<String, String>>,
 }
 
-/// One mount of an inspected container.
 #[derive(Debug, Deserialize)]
 struct InspectedMount {
     /// The host path, which a named volume does not have.
@@ -351,9 +296,6 @@ pub enum Sweep {
 /// Every exited container and unreferenced volume on this machine, or why there is no
 /// answer.
 ///
-/// This function removes nothing. It is the read `nodal doctor` is built on, and doctor
-/// reports rather than acts.
-///
 /// # Errors
 /// [`Error::Tool`] when the daemon answered and then wrote a document that is not the
 /// one `docker inspect` documents.
@@ -390,7 +332,6 @@ pub fn exited_in(text: &str) -> Result<Vec<Exited>> {
     text.lines().filter(|line| !line.trim().is_empty()).map(one_exited).collect()
 }
 
-/// One line of `docker inspect --size` output as an exited container.
 fn one_exited(line: &str) -> Result<Exited> {
     let inspected: InspectedFull = serde_json::from_str(line).map_err(|error| Error::Tool {
         program: String::from(PROGRAM),
@@ -398,9 +339,6 @@ fn one_exited(line: &str) -> Result<Exited> {
         dir: PathBuf::from("."),
         code: Some(0),
         put_back: Vec::new(),
-        // The standard output stays empty, and deliberately so: `docker inspect` writes
-        // every container's environment there, and the reason below is the whole of
-        // what may be said about this document.
         output: Box::new(crate::error::Streams {
             stdout: String::new(),
             stderr: format!("a container document could not be read at column {}", error.column()),
@@ -417,10 +355,6 @@ fn one_exited(line: &str) -> Result<Exited> {
 }
 
 /// The volumes nothing refers to, from `docker system df --verbose --format '{{json .}}'`.
-///
-/// Docker writes one JSON document holding a table per kind of object, and the volume
-/// rows carry `Links` and a `Size` written for a person. A row whose size cannot be read
-/// is still reported, without one: the name is the part a person acts on.
 #[must_use]
 pub fn dangling_in(text: &str) -> Vec<Volume> {
     let Some(document) = text.lines().find(|line| !line.trim().is_empty()) else {
@@ -437,13 +371,10 @@ pub fn dangling_in(text: &str) -> Vec<Volume> {
         .collect()
 }
 
-/// A count Docker wrote either as a number or as text. The command line has written
-/// both, so both are read here rather than one being assumed.
 fn number_of(value: &Value) -> Option<i64> {
     value.as_i64().or_else(|| value.as_str()?.trim().parse().ok())
 }
 
-/// A size Docker wrote either as a count of bytes or as text for a person.
 fn size_of(value: &Value) -> Option<u64> {
     if let Some(count) = value.as_u64() {
         return Some(count);
@@ -451,10 +382,6 @@ fn size_of(value: &Value) -> Option<u64> {
     bytes_of(value.as_str()?)
 }
 
-/// A size as the Docker command line writes it for a person: `1.4GB`, `233.2MB`, `0B`.
-///
-/// Docker counts in powers of ten here, as a disk does, so the scale below does too. A
-/// figure this cannot read is `None`, and the volume is reported without a size.
 fn bytes_of(text: &str) -> Option<u64> {
     const SCALE: [(&str, f64); 5] =
         [("TB", 1e12), ("GB", 1e9), ("MB", 1e6), ("kB", 1e3), ("B", 1.0)];
@@ -475,7 +402,6 @@ fn bytes_of(text: &str) -> Option<u64> {
     None
 }
 
-/// The part of `docker inspect --size` output an exited container is read from.
 #[derive(Debug, Deserialize)]
 struct InspectedFull {
     /// The container name, which Docker writes with a leading slash.
@@ -495,7 +421,6 @@ struct InspectedFull {
     mounts: Vec<InspectedMount>,
 }
 
-/// The configuration of an inspected container, with the image it was started from.
 #[derive(Debug, Default, Deserialize)]
 struct InspectedFullConfig {
     /// The labels, which Docker writes as null when there are none.
@@ -506,7 +431,6 @@ struct InspectedFullConfig {
     image: Option<String>,
 }
 
-/// The state of an inspected container.
 #[derive(Debug, Default, Deserialize)]
 struct InspectedState {
     /// When it stopped, as Docker writes the instant.
@@ -514,7 +438,6 @@ struct InspectedState {
     finished_at: Option<String>,
 }
 
-/// The part of `docker system df --verbose` output volumes are read from.
 #[derive(Debug, Deserialize)]
 struct DiskUsage {
     /// The volume rows.
@@ -522,7 +445,6 @@ struct DiskUsage {
     volumes: Vec<DiskUsageVolume>,
 }
 
-/// One volume row of `docker system df --verbose`.
 #[derive(Debug, Deserialize)]
 struct DiskUsageVolume {
     /// The volume's name.
@@ -546,8 +468,6 @@ mod tests {
     use super::{Container, Docker, Output, Survey, Sweep, UNIT_LABEL, containers_in, survey};
     use crate::{Error, Result};
 
-    /// Two containers as `docker inspect --format '{{json .}}'` writes them: one Nodal
-    /// started, one a person did, which mounts a home and carries no label.
     const INSPECTED: &str = concat!(
         r#"{"Name":"/nodal-worker-import-db","Config":{"Labels":{"nodal.unit":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}},"Mounts":[{"Source":null,"Name":"pgdata"}]}"#,
         "\n",
@@ -555,7 +475,6 @@ mod tests {
         "\n",
     );
 
-    /// A Docker that answers with fixed text, and records what it was asked.
     struct Fake(Vec<Output>);
 
     impl Docker for Fake {
@@ -568,7 +487,6 @@ mod tests {
         }
     }
 
-    /// A Docker that is not installed.
     struct Missing;
 
     impl Docker for Missing {
@@ -580,7 +498,6 @@ mod tests {
         }
     }
 
-    /// A Docker whose daemon refuses this account.
     struct Refused;
 
     impl Docker for Refused {
@@ -634,8 +551,6 @@ mod tests {
         assert_eq!(why, "permission denied while trying to connect to the docker API");
     }
 
-    /// One exited container as `docker inspect --size` writes it, and one volume table
-    /// as `docker system df --verbose` writes it.
     const INSPECTED_EXITED: &str = concat!(
         r#"{"Name":"/acme-replay-db","Config":{"Image":"postgres:16","Labels":{"nodal.environment":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}},"#,
         r#""State":{"FinishedAt":"2026-08-10T09:00:00Z"},"SizeRw":120000000,"SizeRootFs":900000000,"#,
@@ -685,7 +600,6 @@ mod tests {
         assert_eq!(why, "docker is not installed");
     }
 
-    /// The type is public, so a caller can build one; this keeps that honest.
     #[test]
     fn a_container_without_the_label_says_so() {
         let container =

@@ -40,7 +40,7 @@
       "type": "string"
     },
     "Holding": {
-      "description": "The process a hold was taken by: its identifier, and when that identifier began.\n\nThe two travel together because neither answers the question on its own. An\nidentifier is reused, so a number alone cannot tell the process that took a hold\nfrom a later one wearing its number; and a start instant names no process. Two\nfields on the lock would be two fields that can disagree, and a pin with no process\nwould be a record of nothing.\n\nThe pin is what makes a reading of the table a proof. A process found at this\nidentifier and dated to this instant is the holder, and one dated to any other\ninstant is a stranger. Where either side is undated the reading proves nothing, and\n[`crate::runtime::lock::liveness`] says so rather than guessing\n(`docs/contracts.md`, Locks).",
+      "description": "The process a hold was taken by: its identifier, and when that identifier began.",
       "properties": {
         "pid": {
           "description": "The identifier the process carried.",
@@ -85,7 +85,7 @@
   },
   "$id": "https://github.com/josh2c/nodal/blob/main/schemas/v1/lock.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The single-writer claim on a unit.\n\nTwo clocks, and they answer different questions. `expires_at` is the absolute lapse\na transfer bundle carries from the host that made it. `refreshed_at` is when an\nentry last touched the home, and the idle window is measured from it, so a person\nworking all day keeps the lock and a home nobody has entered since yesterday\nreleases it.",
+  "description": "The single-writer claim on a unit.",
   "properties": {
     "actor": {
       "anyOf": [
@@ -115,14 +115,14 @@
           "type": "null"
         }
       ],
-      "description": "The process that took the hold, pinned to the instant it started.\n\n`None` for a row written before locks carried a process, and on a host that\nwould not name this one. Nothing signals it, and a lock is never expired\nbecause the process is gone."
+      "description": "The process that took the hold, pinned to the instant it started."
     },
     "refreshed_at": {
       "$ref": "#/$defs/Timestamp",
       "description": "When an entry last touched the home."
     },
     "session": {
-      "description": "The POSIX session that process was in: the lineage the hold belongs to.\n\nWhat a re-entry is measured against, because an actor name is not a writer. Why\nit is the session and not the process group or the recorded pid is argued once,\nin [`crate::runtime::lock`].\n\n`None` for a row written before locks carried a lineage, and on a host that will\nnot say. Both mean the same thing and get the same answer: a row that records no\nlineage refuses nobody.",
+      "description": "The POSIX session that process was in: the lineage the hold belongs to.",
       "format": "uint32",
       "minimum": 0,
       "type": [

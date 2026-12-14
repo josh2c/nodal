@@ -1,55 +1,4 @@
 //! Stopping what a unit is running: ask first, insist afterwards, and say what is left.
-//!
-//! Reclaiming a unit removes its home. A process still standing in that directory, or
-//! still holding one of its ports, is a process that will fail in a way nobody can read
-//! — a build that cannot find its own source tree, a server bound to a port the next
-//! unit has since been granted. So the runtime attributed to a unit ([`super::ps`]) is
-//! stopped before the home is moved.
-//!
-//! # Two kinds of target
-//!
-//! A [`Target`] is one process, or one whole process group. The group is the certain
-//! one: `nodal run --tether` puts a command in a process group of its own and writes
-//! that group into the registry, so the group is a record rather than an inference.
-//! Every reclaim stops the groups it has records for before it stops anything a scan
-//! merely attributed, and a signal sent to a group reaches every process in it. That is
-//! what makes a development server die whole: the server, the compiler it started, and
-//! the watcher that compiler started.
-//!
-//! A group is also the one target this module can read on a host with no process table.
-//! `kill` answers for a group whatever the host is, so a tether is stopped, and its
-//! survival is reported, on a machine where attribution can see nothing at all.
-//!
-//! # The ladder
-//!
-//! Three signals, in the order a person would use them, with a grace period between
-//! each pair. `SIGINT` first, because it is what `Ctrl-C` sends and what every
-//! development server is written to handle. Then `SIGTERM`, which a process that
-//! ignores interrupts still usually honours. Then `SIGKILL` for whatever is left. A
-//! target that goes on one rung never sees the next.
-//!
-//! A process that survives all three is reported rather than waited on forever: the
-//! report is the point, and an operation that hangs because one process ignores signals
-//! has failed a person more thoroughly than one that says which process it could not
-//! stop.
-//!
-//! # What is never signalled
-//!
-//! **This process, the one that started it, and the process groups either of them is
-//! in.** A `nodal reclaim` run from inside the unit's own home is attributed to that
-//! unit, because it carries `NODAL_ID` like everything else there — and killing the
-//! shell somebody typed the command into, in the middle of the command, is not a thing
-//! to do. Their working directory stops existing, which they can see; their session does
-//! not. The group half of that rule matters more than the process half, because a
-//! signal to a shell's process group reaches the shell, the command, and every job the
-//! shell is holding.
-//!
-//! Two identifiers are never signalled either. Group zero means "the group this process
-//! is in", which is the one group a stop must not reach, and process one is the process
-//! the system itself is.
-//!
-//! [`Signals`] is the seam, so a test can watch what would have been sent without a
-//! machine having to lose a process.
 
 use std::time::{Duration, Instant};
 
@@ -61,8 +10,6 @@ pub const GRACE: Duration = Duration::from_secs(5);
 /// How often the wait looks to see whether a target has gone.
 pub const POLL: Duration = Duration::from_millis(50);
 
-/// The identifiers no signal is ever sent to. Zero addresses this process's own group;
-/// one is the process the system itself is.
 const RESERVED: [u32; 2] = [0, 1];
 
 /// One of the three signals this module sends.
@@ -110,14 +57,13 @@ impl std::fmt::Display for Target {
 
 /// Where a signal goes. One implementation for a machine, one for a test.
 pub trait Signals {
-    /// Send `signal` to `target`. `false` when there is no such process or group, or
-    /// when this account may not signal it.
+    /// Send `signal` to `target`; returns `false` if unreachable.
     fn send(&self, target: Target, signal: Signal) -> bool;
 
-    /// Whether the target is still there. A group is there while it holds one process.
+    /// Return whether `target` still has a live process.
     fn alive(&self, target: Target) -> bool;
 
-    /// Wait, so that a test can answer at once rather than sleep.
+    /// Sleep for `period` between liveness polls.
     fn wait(&self, period: Duration) {
         std::thread::sleep(period);
     }
@@ -167,10 +113,6 @@ impl Stopped {
 }
 
 /// Stop every target in `targets`, and report what became of each.
-///
-/// The order of `targets` is the order they are signalled in, so a caller puts the
-/// certain ones first. Idempotent, which is what a step needs: a second call finds
-/// every target gone and reports nothing asked, nothing killed and nothing left.
 #[must_use]
 pub fn processes(signals: &dyn Signals, targets: &[Target], grace: Duration) -> Stopped {
     let mut stopped = Stopped::default();
@@ -197,9 +139,6 @@ pub fn processes(signals: &dyn Signals, targets: &[Target], grace: Duration) -> 
     stopped
 }
 
-/// Send one rung's signal to everything still standing, wait out the period, and answer
-/// with what is still there. A target the signal could not reach has gone, or is not
-/// this account's to signal, and leaves the ladder either way.
 fn rung(
     signals: &dyn Signals,
     standing: &[Target],
@@ -219,10 +158,6 @@ fn rung(
     settle(signals, &sent, period)
 }
 
-/// Turn "the last signal each target received" into the report's three lists.
-///
-/// A target that was never reached appears nowhere: it had already gone when the stop
-/// began, and a stop reports what it did rather than what it found.
 fn account(stopped: &mut Stopped, reached: &[(Target, Signal)], standing: Vec<Target>) {
     for (target, signal) in reached.iter().copied() {
         if standing.contains(&target) {
@@ -237,9 +172,6 @@ fn account(stopped: &mut Stopped, reached: &[(Target, Signal)], standing: Vec<Ta
     stopped.left = standing;
 }
 
-/// Wait up to `period` for the signalled targets to go, and answer with the ones that
-/// did not. Returns as soon as they are all gone rather than sleeping out the whole
-/// period.
 fn settle(signals: &dyn Signals, sent: &[Target], period: Duration) -> Vec<Target> {
     let deadline = Instant::now() + period;
     loop {
@@ -253,11 +185,6 @@ fn settle(signals: &dyn Signals, sent: &[Target], period: Duration) -> Vec<Targe
 }
 
 /// Whether this target is one no signal is ever sent to.
-///
-/// Public because a caller that has just made a process group of its own has to be able
-/// to ask the same question before it records that group as a unit's to stop. Recording
-/// one of these would put this process's own shell in the registry as something a later
-/// `nodal reclaim` may signal.
 #[must_use]
 pub fn is_spared(target: Target) -> bool {
     match target {
@@ -267,10 +194,6 @@ pub fn is_spared(target: Target) -> bool {
 }
 
 /// The processes this operation will not signal: itself, and whatever started it.
-///
-/// Public because the verification a reclaim ends with reads the same table and has to
-/// leave the same two processes out of it. A shell that is still standing in a home
-/// Nodal has just moved is not a leftover; it is the person who asked.
 #[must_use]
 pub fn spared() -> Vec<u32> {
     vec![std::process::id(), parent_id()]
@@ -278,18 +201,11 @@ pub fn spared() -> Vec<u32> {
 
 /// The process groups this operation will not signal: the one it is in, and the one
 /// whatever started it is in.
-///
-/// This is the rule that protects the shell. A person's terminal runs each command in a
-/// process group of its own, and the shell sits in another; a stop that signalled either
-/// would take down the session the command was typed into. A tether is never one of
-/// these two, because `nodal run --tether` makes a group that nothing else is in.
 #[must_use]
 pub fn spared_groups() -> Vec<u32> {
     vec![own_group(), parent_group()]
 }
 
-/// The process that started this one. Zero on a platform that will not say, which is
-/// not a process identifier and so spares nothing.
 #[cfg(unix)]
 fn parent_id() -> u32 {
     std::os::unix::process::parent_id()
@@ -301,10 +217,6 @@ const fn parent_id() -> u32 {
 }
 
 /// The process group a process is in, or `None` where this host will not say.
-///
-/// A reading of the machine now, which is the only way a recorded group number means
-/// anything: the number alone is reused, and a leader is replaced while its group lives
-/// ([`crate::lifecycle::assess::Own`]).
 #[cfg(unix)]
 #[must_use]
 pub fn group_of(pid: u32) -> Option<u32> {
@@ -323,7 +235,6 @@ pub const fn group_of(_pid: u32) -> Option<u32> {
     None
 }
 
-/// The process group this process is in.
 #[cfg(unix)]
 fn own_group() -> u32 {
     // SAFETY: `getpgrp` takes no argument and no pointer, and cannot fail.
@@ -331,8 +242,6 @@ fn own_group() -> u32 {
     u32::try_from(group).unwrap_or(0)
 }
 
-/// The process group the process that started this one is in. Zero when the host will
-/// not say, which is a reserved identifier and so spares nothing new.
 #[cfg(unix)]
 fn parent_group() -> u32 {
     let Ok(parent) = i32::try_from(parent_id()) else { return 0 };
@@ -352,14 +261,56 @@ const fn parent_group() -> u32 {
     0
 }
 
-/// The argument `kill` is given for a target: a process identifier, or the negative of
-/// a group identifier, which is how the system addresses a whole group.
 #[cfg(unix)]
 fn addressed(target: Target) -> Option<i32> {
     match target {
         Target::Process(pid) => i32::try_from(pid).ok(),
         Target::Group(pgid) => i32::try_from(pgid).ok().and_then(i32::checked_neg),
     }
+}
+
+#[cfg(target_os = "linux")]
+fn proc_state_and_pgrp(stat: &str) -> Option<(char, u32)> {
+    let rest = stat.rsplit_once(')')?.1.trim_start();
+    let mut fields = rest.split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    let _ppid = fields.next()?;
+    let pgrp = fields.next()?.parse().ok()?;
+    Some((state, pgrp))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_pid_alive(pid: u32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    proc_state_and_pgrp(&stat).is_some_and(|(state, _)| !matches!(state, 'Z' | 'X'))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_group_alive(pgid: u32) -> bool {
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pgid}/stat"))
+        && let Some((state, pgrp)) = proc_state_and_pgrp(&stat)
+        && pgrp == pgid
+        && !matches!(state, 'Z' | 'X')
+    {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return true;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let Some(text) = name.to_str() else { return false };
+        if !text.bytes().all(|byte| byte.is_ascii_digit()) {
+            return false;
+        }
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            return false;
+        };
+        proc_state_and_pgrp(&stat)
+            .is_some_and(|(state, pgrp)| pgrp == pgid && !matches!(state, 'Z' | 'X'))
+    })
 }
 
 #[cfg(unix)]
@@ -382,13 +333,18 @@ impl Signals for Live {
         // SAFETY: as above; signal zero delivers nothing and only reports existence. For
         // a group it reports whether the group still holds one process.
         if unsafe { libc::kill(addressee, 0) } == 0 {
+            #[cfg(target_os = "linux")]
+            return match target {
+                Target::Process(pid) => linux_pid_alive(pid),
+                Target::Group(pgid) => linux_group_alive(pgid),
+            };
+            #[cfg(not(target_os = "linux"))]
             return true;
         }
         std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
 }
 
-/// A platform with no signals stops nothing and says so by leaving every target.
 #[cfg(not(unix))]
 impl Signals for Live {
     fn send(&self, _target: Target, _signal: Signal) -> bool {
@@ -409,7 +365,6 @@ mod tests {
 
     use super::{Signal, Signals, Target, processes};
 
-    /// A machine whose targets stop on the first signal each of them honours.
     #[derive(Default)]
     struct Fake {
         alive: RefCell<Vec<Target>>,
@@ -445,7 +400,6 @@ mod tests {
         }
     }
 
-    /// Every signal one target was sent, in order.
     fn ladder(fake: &Fake, target: Target) -> Vec<Signal> {
         fake.sent
             .borrow()
@@ -457,7 +411,7 @@ mod tests {
 
     #[test]
     fn a_process_that_stops_on_the_interrupt_never_sees_the_other_two() {
-        let (first, second) = (Target::Process(41), Target::Process(42));
+        let (first, second) = (Target::Process(4_000_041), Target::Process(4_000_042));
         let fake = machine(&[first, second], &[]);
         let stopped = processes(&fake, &[first, second], Duration::ZERO);
         assert_eq!(stopped.asked, [first, second]);
@@ -468,7 +422,7 @@ mod tests {
 
     #[test]
     fn the_ladder_is_climbed_one_rung_at_a_time_and_only_as_far_as_it_has_to_be() {
-        let target = Target::Process(7);
+        let target = Target::Process(4_000_007);
         let fake = machine(&[target], &[(target, Signal::Interrupt)]);
         let stopped = processes(&fake, &[target], Duration::ZERO);
         assert_eq!(stopped.asked, [target], "it stopped when it was asked, on the second rung");
@@ -478,7 +432,7 @@ mod tests {
 
     #[test]
     fn a_target_that_honours_nothing_is_killed_and_the_kill_is_the_last_rung() {
-        let target = Target::Process(7);
+        let target = Target::Process(4_000_007);
         let fake = machine(&[target], &[(target, Signal::Interrupt), (target, Signal::Terminate)]);
         let stopped = processes(&fake, &[target], Duration::ZERO);
         assert_eq!(stopped.killed, [target]);
@@ -489,7 +443,7 @@ mod tests {
 
     #[test]
     fn a_tether_is_stopped_as_one_group_rather_than_as_the_processes_in_it() {
-        let group = Target::Group(900);
+        let group = Target::Group(4_000_900);
         let fake = machine(&[group], &[]);
         let stopped = processes(&fake, &[group], Duration::ZERO);
         assert_eq!(stopped.asked, [group]);
@@ -500,7 +454,7 @@ mod tests {
 
     #[test]
     fn the_targets_are_signalled_in_the_order_they_were_given() {
-        let (group, process) = (Target::Group(900), Target::Process(41));
+        let (group, process) = (Target::Group(4_000_900), Target::Process(4_000_041));
         let fake = machine(&[group, process], &[]);
         let _ = processes(&fake, &[group, process], Duration::ZERO);
         let order: Vec<Target> = fake.sent.borrow().iter().map(|(target, _)| *target).collect();
@@ -510,7 +464,11 @@ mod tests {
     #[test]
     fn stopping_what_has_already_stopped_asks_for_nothing() {
         let fake = machine(&[], &[]);
-        let stopped = processes(&fake, &[Target::Process(7), Target::Group(9)], Duration::ZERO);
+        let stopped = processes(
+            &fake,
+            &[Target::Process(4_000_007), Target::Group(4_000_009)],
+            Duration::ZERO,
+        );
         assert_eq!(stopped.count(), 0);
         assert!(stopped.is_clear());
     }

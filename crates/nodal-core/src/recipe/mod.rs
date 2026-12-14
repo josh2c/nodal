@@ -1,22 +1,9 @@
 //! The recipe: read `nodal.toml`, infer what it does not say, and name what is left.
-//!
-//! Three steps, in one order, everywhere. [`infer`] proposes a recipe from the
-//! project's own files. [`parse`] reads the file a person wrote. [`merge`] puts the
-//! second over the first, key by key. What inference could not answer and the file did
-//! not either is a [`gap::Gap`], and `nodal init` writes each gap into the file as the
-//! question it is.
-//!
-//! `nodal init` is split the way every operation is: [`plan_init`] is pure
-//! over what it read and returns the exact bytes, and [`apply_init`] is the only part
-//! that writes. The plan is what `--print` shows, so what a person reviews is what
-//! lands.
 
-pub mod change;
-pub mod gap;
+mod codec;
 pub mod infer;
-pub mod merge;
-pub mod parse;
-pub mod render;
+
+pub use crate::recipe::codec::{change, gap, merge, parse, render};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -43,25 +30,18 @@ pub struct Effective {
     /// not a guess.
     pub confidence: BTreeMap<String, Confidence>,
     /// The text of the project's own `nodal.toml`, `None` when it has none.
-    ///
-    /// The bytes and not a flag saying there were some. `nodal init --force` says which
-    /// lines it changes, and the only file that answers that is the one that is there
-    /// now. Read once, here, so the command that reports the change and the command
-    /// that parsed the recipe read one file one time.
     pub file: Option<String>,
 }
 
 /// Read `root`'s recipe: its file if it has one, over what its files imply.
 ///
 /// # Errors
-///
 /// [`Error::Io`] if `nodal.toml` exists but cannot be read, and [`Error::Recipe`] if it
 /// is not a recipe.
 pub fn load(root: impl AsRef<Path>) -> Result<Effective> {
     loaded(root.as_ref()).map(|(effective, _)| effective)
 }
 
-/// [`load`], with the project it read, for a caller that reads the project once more.
 fn loaded(root: &Path) -> Result<(Effective, Project)> {
     let path = root.join(FILE_NAME);
     let (explicit, file) = match std::fs::read_to_string(&path) {
@@ -102,7 +82,6 @@ pub struct InitPlan {
 /// Work out what `nodal init` should write for the project at `root`. Reads only.
 ///
 /// # Errors
-///
 /// Whatever [`load`] returns.
 pub fn plan_init(root: impl AsRef<Path>) -> Result<InitPlan> {
     let root = root.as_ref();
@@ -120,10 +99,6 @@ pub fn plan_init(root: impl AsRef<Path>) -> Result<InitPlan> {
 
 impl InitPlan {
     /// Which lines writing this plan would change in the file that is there now.
-    ///
-    /// Empty where the plan and the file hold the same lines, which is what says a
-    /// rewrite would change nothing. A project with no recipe yet has every line of the
-    /// plan added, because that is what writing it does.
     #[must_use]
     pub fn changes(&self) -> Vec<Change> {
         change::lines(self.existing.as_deref().unwrap_or_default(), &self.contents)
@@ -139,11 +114,7 @@ impl InitPlan {
 /// Write the planned file. Idempotent: writing the same plan twice leaves the same
 /// bytes, and an existing recipe is only overwritten when `overwrite` says so.
 ///
-/// Without `overwrite` the file is created exclusively rather than checked and then
-/// written, so a recipe that appeared since the plan was made is still not clobbered.
-///
 /// # Errors
-///
 /// [`Error::RecipeExists`] when a recipe is already there and `overwrite` is false, and
 /// [`Error::Io`] if the file cannot be written.
 pub fn apply_init(plan: &InitPlan, overwrite: bool) -> Result<()> {

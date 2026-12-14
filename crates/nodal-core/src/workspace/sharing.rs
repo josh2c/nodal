@@ -1,34 +1,4 @@
 //! Whether Nodal shares file blocks under the state root, asked once and then read.
-//!
-//! A unit home is a copy of a base, and it is cheap only where the filesystem can give
-//! two files the same blocks. Where it cannot, [`super::copy::CopyFallback`] copies the
-//! bytes and the clone report says so, which is one home too late: a person who put the
-//! state root on ext4 has already paid for the copy before anything tells them.
-//!
-//! So the question is asked earlier, and it is asked **once**. The moment is when the
-//! state root is made: [`crate::store::Store::open`] creates that directory, and
-//! `nodal init` creates it too. The answer is written beside the registry as
-//! [`FILE_NAME`], and every command after that reads the record. Asking again on every
-//! command would write a file into the state root on every command, which is what
-//! `nodal doctor` may not do and what a plan rebuilt after a crash has no business
-//! doing either.
-//!
-//! It is asked the way the materializer asks it, by trying one clone, and not by
-//! reading a name. A name cannot answer it: XFS shares blocks only when
-//! `mkfs.xfs -m reflink=1` made it, `OpenZFS` shares them from 2.2, and overlayfs shares
-//! them when its upper layer does. The name is reported beside the answer, never
-//! instead of it, and a filesystem this build cannot name is reported as unnamed. One
-//! backend answers both halves ([`super::sharing_backend`]), so the name in the report
-//! and the call that makes a home come from the same place.
-//!
-//! The answer has three values. "Could not ask" is not "cannot share": a state root
-//! that is full, read-only, over quota or owned by somebody else refuses the probe's
-//! own write, and reading that as "this filesystem copies" demotes every home on a
-//! btrfs disk that works perfectly well. The record carries the errno, and every line
-//! about it says which of the three it is.
-//!
-//! The record is re-taken only when there is no record, when the state root's device
-//! is not the device the record was taken on, or when `nodal init --reprobe` asks.
 
 use std::path::{Path, PathBuf};
 
@@ -40,33 +10,19 @@ use crate::model::Timestamp;
 /// The record's name, beside the registry in the state root.
 pub const FILE_NAME: &str = "sharing.json";
 
-/// The fix, named from the backend this build has. Nodal shares blocks with `FICLONE`
-/// on Linux and `clonefile` on macOS, so the filesystems worth naming are the ones
-/// those two calls work on and nothing else.
 #[cfg(target_os = "linux")]
 const FIX: &str = "move the state root to btrfs, to XFS formatted with reflink \
                    (mkfs.xfs -m reflink=1), or to bcachefs.";
-/// The same sentence for the backend macOS builds have.
 #[cfg(target_os = "macos")]
 const FIX: &str = "move the state root to a volume in an APFS container.";
-/// The same sentence for a build with no backend that shares blocks at all.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 const FIX: &str = "no backend in this build shares blocks on this platform.";
 
-/// The filesystems that are a Windows disk reached through a translation layer. Both
-/// are what a state root under `/mnt` on WSL is on, and neither clones anything.
-///
-/// The name is what says so, not the machine: a person reading a report on any host
-/// gets the sentence when the name is one of these, and a WSL machine whose state root
-/// is on a Linux disk does not get a sentence about a disk it is not using.
 const WINDOWS_DISK: [&str; 2] = ["9p", "drvfs"];
 
-/// What to do about a state root on a Windows disk, where the ordinary fix cannot
-/// reach: no Linux filesystem is under it to move to.
 const WINDOWS: &str = "this is a Windows disk mounted into Linux; put the state root on a Linux \
                        disk, not under /mnt.";
 
-/// What `nodal init --reprobe` is for, said wherever a line leaves a person stuck.
 const REPROBE: &str = "run nodal init --reprobe to ask again.";
 
 /// Whether Nodal shares blocks, in the three values the question really has.
@@ -128,10 +84,6 @@ pub struct Sharing {
 
 impl Sharing {
     /// The recorded answer for `root`, and `None` where nothing recorded one.
-    ///
-    /// This is what `nodal doctor` calls. It reads a file and writes nothing, whatever
-    /// it finds, because a report that probed would write into the directory it reports
-    /// on.
     #[must_use]
     pub fn read(root: &Path) -> Option<Self> {
         let text = std::fs::read_to_string(path_in(root)).ok()?;
@@ -139,9 +91,6 @@ impl Sharing {
     }
 
     /// The recorded answer for `root`, taking it first where there is none to read.
-    ///
-    /// Every command that makes a home calls this. It writes only on the run that has
-    /// no record to read, or whose record was taken on another device.
     #[must_use]
     pub fn ensure(root: &Path) -> Self {
         match Self::read(root) {
@@ -161,20 +110,11 @@ impl Sharing {
         record
     }
 
-    /// Whether this record still describes `root`.
-    ///
-    /// The path has to be the one the record is about, and the device under it has to
-    /// be the device the record was taken on. A state root that is now a different
-    /// mount is a different filesystem with the same name.
     fn is_current(&self, root: &Path) -> bool {
         self.root == root && self.device.is_some() && self.device == device_of(root)
     }
 
     /// Ask the filesystem under `root` the materializer's own question, by trying it.
-    ///
-    /// The path need not exist yet. One lookup finds the nearest ancestor that is a
-    /// directory, and that directory answers both halves: what the filesystem is called
-    /// and whether a clone works in it.
     #[must_use]
     pub fn probe(root: &Path) -> Self {
         let taken = |filesystem, shares, device| Self {
@@ -202,14 +142,9 @@ impl Sharing {
         taken(filesystem, shares, device)
     }
 
-    /// Write the record beside the registry.
-    ///
-    /// A failure is not reported. The record is a reading a probe can take again, and a
-    /// state root that cannot be written to is already the case this record describes;
-    /// failing a `nodal new` over it would be the wrong end of the same problem.
     fn write(&self) {
         let Ok(text) = serde_json::to_string_pretty(self) else { return };
-        drop(std::fs::write(path_in(&self.root), text));
+        drop(crate::context::atomic::write(&path_in(&self.root), &text));
     }
 
     /// The fact, as one line, in whichever of the three cases this machine is in.
@@ -247,8 +182,6 @@ impl Sharing {
         Some(format!("{} {fix}", self.fact()))
     }
 
-    /// How the fact names the filesystem, which is never the subject of the sentence.
-    /// A name that is missing has to leave a sentence that still says what happened.
     fn names(&self) -> String {
         self.filesystem.as_ref().map_or_else(
             || String::from("is on a filesystem nodal cannot name"),
@@ -256,7 +189,6 @@ impl Sharing {
         )
     }
 
-    /// Whether the named filesystem is a Windows disk mounted into Linux.
     fn on_a_windows_disk(&self) -> bool {
         self.filesystem.as_ref().is_some_and(|name| WINDOWS_DISK.contains(&name.as_str()))
     }
@@ -269,10 +201,6 @@ pub fn path_in(root: &Path) -> PathBuf {
 }
 
 /// The line for a state root nothing has recorded an answer for.
-///
-/// `nodal doctor` prints this rather than asking, because asking writes. A machine that
-/// was set up by an older Nodal reads this once, and the first command that makes a
-/// home records the answer.
 #[must_use]
 pub fn unrecorded(root: &Path) -> String {
     format!(
@@ -281,12 +209,10 @@ pub fn unrecorded(root: &Path) -> String {
     )
 }
 
-/// The error a path with no directory anywhere above it stands for.
 fn missing() -> std::io::Error {
     std::io::Error::from_raw_os_error(libc::ENOENT)
 }
 
-/// The device `path` is on, and `None` where it could not be read.
 #[cfg(unix)]
 fn device_of(path: &Path) -> Option<u64> {
     use std::os::unix::fs::MetadataExt as _;
@@ -294,8 +220,6 @@ fn device_of(path: &Path) -> Option<u64> {
     std::fs::metadata(path).ok().map(|metadata| metadata.dev())
 }
 
-/// A host that does not publish a device number answers nothing, which re-asks the
-/// question on every run rather than trusting a record it cannot check.
 #[cfg(not(unix))]
 fn device_of(_path: &Path) -> Option<u64> {
     None
@@ -309,7 +233,6 @@ mod tests {
     use super::{Shares, Sharing, path_in, unrecorded};
     use crate::model::Timestamp;
 
-    /// The answer a test forces, for each of the two filesystems it stands for.
     fn answer(shares: bool) -> Sharing {
         record(
             if shares { Shares::Yes } else { Shares::No },
@@ -317,7 +240,6 @@ mod tests {
         )
     }
 
-    /// A record about a state root no test touches.
     fn record(shares: Shares, filesystem: Option<String>) -> Sharing {
         Sharing {
             root: PathBuf::from("/home/j/.nodal"),
@@ -328,7 +250,6 @@ mod tests {
         }
     }
 
-    /// The failure a read-only state root gives the probe's own write.
     fn refused() -> Shares {
         Shares::could_not_ask(&std::io::Error::from_raw_os_error(libc::EROFS))
     }
@@ -348,9 +269,6 @@ mod tests {
         assert_eq!(line.lines().count(), 1, "one line: {line}");
     }
 
-    /// The fix names the filesystems this build can share blocks on, and no others. A
-    /// person on macOS reading about a mount option would go looking for one that is
-    /// not there.
     #[test]
     fn the_fix_names_the_backends_this_build_has() {
         let line = answer(false).advice().expect("a line about a state root that copies");
@@ -365,9 +283,6 @@ mod tests {
         }
     }
 
-    /// The name decides the sentence, not the machine. A state root on a Windows disk
-    /// gets the fix that can be carried out; the Linux fix names filesystems that are
-    /// not reachable from `/mnt`.
     #[test]
     fn a_windows_disk_is_named_as_one_on_any_host() {
         for name in ["9p", "drvfs"] {
@@ -379,15 +294,12 @@ mod tests {
         }
     }
 
-    /// A machine whose filesystem is not a Windows disk reads no sentence about one.
     #[test]
     fn an_ordinary_filesystem_reads_no_windows_sentence() {
         let line = answer(false).advice().expect("a line about a state root that copies");
         assert!(!line.contains("Windows"), "{line}");
     }
 
-    /// A state root the probe could not write in has said nothing about sharing. The
-    /// line says that, and carries the errno, and never says the filesystem cannot.
     #[test]
     fn a_state_root_that_could_not_be_asked_is_not_a_filesystem_that_cannot_share() {
         let unasked = record(refused(), Some(String::from("btrfs")));
@@ -399,9 +311,6 @@ mod tests {
         assert!(line.contains("--reprobe"), "{line}");
     }
 
-    /// A filesystem this build cannot name is said to be unnamed. The old wording put
-    /// the name in the subject of the sentence, so an unnamed one blamed a filesystem
-    /// that was never identified.
     #[test]
     fn an_unnamed_filesystem_is_reported_as_unnamed() {
         let fact = record(Shares::No, None).fact();
@@ -410,7 +319,6 @@ mod tests {
         assert!(!fact.contains("unknown filesystem cannot"), "{fact}");
     }
 
-    /// `--json` carries the missing name as `null`, and the answer as one word.
     #[test]
     fn a_record_is_json_a_person_can_read() {
         let json = serde_json::to_string(&record(Shares::No, None)).expect("a serialisable answer");
@@ -421,8 +329,6 @@ mod tests {
         assert!(unasked.contains(r#""could-not-ask""#), "{unasked}");
     }
 
-    /// A record written and read back is the same record. Every reader after the probe
-    /// depends on this and on nothing else.
     #[test]
     fn a_record_survives_being_written_and_read() {
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -431,7 +337,6 @@ mod tests {
         assert_eq!(Sharing::read(directory.path()), Some(taken));
     }
 
-    /// A second reader takes no probe. The record is the answer, and a probe writes.
     #[test]
     fn a_second_reader_reads_the_record_rather_than_asking_again() {
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -440,8 +345,6 @@ mod tests {
         assert_eq!(first.probed_at, again.probed_at, "the question was put twice");
     }
 
-    /// A record taken on another device is not about this state root. Somebody who
-    /// mounted a disk over their state root gets the question asked again.
     #[test]
     fn a_device_that_changed_forces_the_question_again() {
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -454,7 +357,6 @@ mod tests {
         assert!(again.probed_at >= first.probed_at);
     }
 
-    /// A state root nothing can be written in is asked and answers "could not ask".
     #[test]
     fn a_state_root_that_cannot_be_written_in_could_not_be_asked() {
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -471,8 +373,6 @@ mod tests {
         assert!(taken.fact().contains("could not ask"), "{}", taken.fact());
     }
 
-    /// Doctor's line for a machine with no record says so and names the command that
-    /// takes one. It never says the filesystem copies, which nobody has asked it.
     #[test]
     fn a_state_root_with_no_record_is_reported_as_unrecorded() {
         let line = unrecorded(Path::new("/home/j/.nodal"));
@@ -482,13 +382,10 @@ mod tests {
         assert!(!line.contains("full copy"), "{line}");
     }
 
-    /// Make a directory unwritable, and give it back, so the test leaves the machine
-    /// as it found it whichever way it ends.
     fn read_only(path: &Path) {
         set_mode(path, 0o500);
     }
 
-    /// The permissions a temporary directory has.
     fn writable(path: &Path) {
         set_mode(path, 0o700);
     }

@@ -9,7 +9,7 @@
   },
   "$id": "https://github.com/josh2c/nodal/blob/main/schemas/v1/port_block.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The range of ports one project hands out from.\n\nA project is given a block the first time it needs a port, and keeps it. Blocks are\nequal in length and do not overlap, so a port number says which project holds it.",
+  "description": "The range of ports one project hands out from.",
   "properties": {
     "first": {
       "description": "The lowest port in the block.",

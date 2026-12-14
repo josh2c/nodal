@@ -1,7 +1,4 @@
 //! The one error type for `nodal-core`.
-//!
-//! Variants are added per module as modules arrive; a variant carries the values a
-//! caller needs to act on, never a pre-formatted string.
 
 use std::path::PathBuf;
 
@@ -226,11 +223,6 @@ pub enum Error {
     },
 
     /// A step of an operation failed. The failure that stopped it is the source.
-    ///
-    /// What is left behind depends on the plan's [`recovery`](crate::lifecycle::Recovery).
-    /// A plan that rolls back has had its applied steps undone and left nothing. A plan
-    /// that resumes has kept what it built, so the next attempt can carry on from the
-    /// step that failed rather than pay for the clone again.
     #[error("{kind} failed at step {key:?}: {source}")]
     OperationStep {
         /// The run, as the journal records it.
@@ -362,20 +354,7 @@ pub enum Error {
         last: u16,
     },
 
-    /// A fixed port was refused, and by the time the holder was read it had let go,
-    /// repeatedly. Something is taking and releasing that port in a loop.
-    #[error("port {port} changed hands during each of {attempts} attempts to claim it")]
-    PortFixedContended {
-        /// The port that was being claimed.
-        port: u16,
-        /// How many times the claim was attempted.
-        attempts: usize,
-    },
-
     /// A listener scan was asked for on a host that publishes no table it can read.
-    ///
-    /// Linux writes `/proc/net/tcp` and macOS answers `net.inet.tcp.pcblist_n`. A third
-    /// host has neither, and the scan says so rather than answering nothing found.
     #[error("a listener scan reads the kernel's socket table, which {host} does not publish")]
     ListenerScanUnsupported {
         /// The operating system the process is running on.
@@ -392,10 +371,6 @@ pub enum Error {
     },
 
     /// An exclusion list would leave a tracked path out of a copy.
-    ///
-    /// A copy that is missing a path the commit tracks is dirty the moment it is made:
-    /// `git status` in it reports a deletion for every file under that path. So a
-    /// materialization refuses the list instead of making such a copy.
     #[error(
         "these paths are tracked in {source_tree}, so a copy must not leave them out: {paths}",
         source_tree = source_tree.display(),
@@ -498,10 +473,6 @@ pub enum Error {
     },
 
     /// More than one unit was named to a reclaim that is not a check.
-    ///
-    /// A reclaim does one unit at a time, so that a failure halfway through a list is
-    /// never a question about which of them happened. The joint reading is what several
-    /// names are for, and it is what `--check` answers.
     #[error(
         "reclaim takes one unit at a time; {named} were named. \
          `nodal reclaim --check <unit> <unit> ...` reads them together and changes nothing"
@@ -693,11 +664,6 @@ pub enum Error {
     },
 
     /// Another actor holds the write on a unit, and this one did not ask to take it.
-    ///
-    /// The message names the holder, how long they have held it, and the one flag that
-    /// moves it, because a refusal a person cannot act on is a refusal without its
-    /// reason. The lock is advisory: nothing here stops an editor, `git`, or any other
-    /// program from working in the home.
     #[error(
         "{slug:?} is held by {actor} on {host} since {since}.{hold} --take to take it. \
          The lock is advisory: it refuses the write verbs and stops nothing else"
@@ -713,18 +679,6 @@ pub enum Error {
         since: Box<str>,
         /// What became of the process that took the hold, where a reading says so, with
         /// a leading space; empty where nothing contradicts the row.
-        ///
-        /// This is the sentence a person needs most and the row cannot give them: a
-        /// refusal over a session that ended is a refusal they can act on at once,
-        /// and one over a session at work is a reason to wait.
-        ///
-        /// Every field of this variant is boxed, and that is a measurement rather than a
-        /// preference. This is the widest variant of the error, the error is in every
-        /// `Result` of both crates, and one more `String` here added 26 kB to the
-        /// release binary — `ci/measure.sh` is where that showed up. Four boxed fields
-        /// and a fifth are narrower than the four `String`s they replace, so the whole
-        /// enum is smaller than it was before this sentence was added. Nothing here is
-        /// read after the message is rendered once.
         hold: Box<str>,
     },
 
@@ -776,10 +730,6 @@ pub enum Error {
     },
 
     /// The last step of a base build found nothing at the path it was to hand over.
-    ///
-    /// A build that reached this step ran every tool in the tree. The tree being gone
-    /// means something outside the build removed it, and the step refuses rather than
-    /// writing a row that names a directory nobody can clone from.
     #[error("the base directory {path} is not there, so there is no base to hand over")]
     BaseGone {
         /// The path that was to become the base.
@@ -825,10 +775,6 @@ pub enum Error {
 
     /// A home was to be moved while a process that carries no unit identifier was
     /// still standing in it.
-    ///
-    /// The teardown ran and stopped everything that carries the unit's identifier. What
-    /// is named here is what it left alone, because Nodal cannot tell a build it
-    /// started from a teammate's shell by a working directory.
     #[error(
         "{slug} still has work standing in its home: {found}; \
          reclaim stopped what carries the unit's id and left these alone; \
@@ -843,10 +789,6 @@ pub enum Error {
     },
 
     /// A home was to be moved while the process table could not be read.
-    ///
-    /// The reclaim asks this before its hook and its teardown, so a refused reclaim has
-    /// stopped nothing. A table that could not be read is not evidence that nothing Nodal
-    /// did not start stands in the home.
     #[error(
         "{slug} was not moved: the process table could not be read: {why}; \
          --force moves the home to the trash anyway, after a snapshot of any work it holds"
@@ -1004,11 +946,6 @@ pub enum Error {
     },
 
     /// A tool a base build ran exited non-zero.
-    ///
-    /// The message carries the tail of both streams, because which of the two a tool
-    /// writes its reason to is the tool's choice and not ours. A package manager that
-    /// reports a lockfile mismatch on standard output and nothing on standard error
-    /// produced, until both were kept, an error with no reason in it at all.
     #[error(
         "{program} {args} in {dir}{output}{put_back}",
         args = args.join(" "),
@@ -1025,10 +962,6 @@ pub enum Error {
         /// Its exit code, or `None` when a signal ended it.
         code: Option<i32>,
         /// The tail of what it wrote, on both streams.
-        ///
-        /// Boxed, and both streams in the one value. Every fallible function in the
-        /// crate pays for the largest variant of this enum, so two more strings here
-        /// would be two more words on the stack of code that never runs a tool.
         output: Box<Streams>,
         /// The tracked paths an install changed before it failed, put back in the copy
         /// it ran in. Empty for every tool that is not an install.
@@ -1037,10 +970,6 @@ pub enum Error {
 
     /// A project pins a package-manager version this host cannot run, and nothing on
     /// the path can fetch it.
-    ///
-    /// Refused before a base is cloned. Installing with the wrong major version of a
-    /// package manager does not fail; it writes a tree that is subtly not the one the
-    /// lockfile describes, which is the failure a person cannot diagnose.
     #[error("needs {tool} {wanted}; host has {found}; install it or run `corepack enable`")]
     ToolPin {
         /// The package manager the project pins.
@@ -1053,10 +982,6 @@ pub enum Error {
     },
 
     /// A frozen install refused because the lockfile disagrees with its manifest.
-    ///
-    /// The tool's own sentence, then Nodal's: which file disagrees with which, and that
-    /// the fix is in the project. A unit is a clone of the project, so a lockfile fixed
-    /// in a unit is fixed in one copy and every later unit is refused again.
     #[error(
         "{tool} refused: {sentence}\n{lockfile} disagrees with {manifest}; fix it in the project's checkout and commit, not in a unit"
     )]
@@ -1072,10 +997,6 @@ pub enum Error {
     },
 
     /// An install changed a file the project tracks.
-    ///
-    /// Nodal never writes a tracked file, and an install runs on Nodal's behalf. The
-    /// change was put back in the copy the install ran in, and the step refused, so no
-    /// home is born dirty over a file nobody in it touched.
     #[error(
         "{tool} wrote {paths} in {dir}, which the project tracks; the change was put back and the install refused",
         paths = paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", "),
@@ -1092,11 +1013,6 @@ pub enum Error {
 
     /// A package manager installs into an environment it does not make, and this host
     /// has no interpreter to make one with.
-    ///
-    /// Refused before a base is cloned, for the reason [`Self::ToolPin`] is. The
-    /// alternative is worse than a refusal: `pip` with no environment installs into
-    /// whatever interpreter the path holds, which writes into the host rather than into
-    /// the base.
     #[error(
         "{manager} installs into a virtual environment and this host has none of {tried}; \
          install python, or name a manager that makes its own environment"
@@ -1110,11 +1026,6 @@ pub enum Error {
 }
 
 /// The tail of a finished process's two streams.
-///
-/// Both, because which one a tool writes its reason to is the tool's choice. A stream
-/// that is empty is left out of the message whole: an error ending in a blank labelled
-/// section reads as though the tool said nothing, which is the opposite of what an
-/// empty stream means when the other one is full.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Streams {
     /// The tail of standard output.
@@ -1134,7 +1045,6 @@ impl core::fmt::Display for Streams {
     }
 }
 
-/// `paths` on one line after `label`, or nothing when there are none.
 fn listed(label: &str, paths: &[PathBuf]) -> String {
     if paths.is_empty() {
         return String::new();

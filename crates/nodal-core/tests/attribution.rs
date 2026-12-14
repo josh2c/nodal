@@ -210,10 +210,24 @@ fn a_restricted_binary_is_found_by_its_directory_and_its_variables_are_not_guess
 #[test]
 fn a_process_of_another_account_is_kept_and_counted_and_never_read() {
     // SAFETY: `geteuid` takes no argument and cannot fail.
-    if unsafe { libc::geteuid() } == 0
+    let me = unsafe { libc::geteuid() };
+    if me == 0
         && platform::skipped("another account's process is withheld", "the test runs as root")
     {
         return;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+
+        if std::fs::metadata("/proc/1").is_ok_and(|meta| meta.uid() == me)
+            && platform::skipped(
+                "another account's process is withheld",
+                "PID 1 belongs to this account in the current PID namespace",
+            )
+        {
+            return;
+        }
     }
     let running = Live.scan().unwrap();
     let first = running

@@ -1,9 +1,4 @@
 //! The migration runner and the list of migrations.
-//!
-//! Migrations are data: a table of numbered SQL files, applied in order, with the
-//! version SQLite already carries (`PRAGMA user_version`) as the record of how far a
-//! database has come. There is no code branch per migration and no bookkeeping table of
-//! our own to keep consistent with the schema it describes.
 
 use crate::store::Store;
 use crate::{Error, Result};
@@ -94,20 +89,6 @@ pub const SCHEMA_VERSION: u32 = 17;
 
 /// Bring `store` up to [`SCHEMA_VERSION`].
 ///
-/// The common case is a database that is already current, and that case takes no write
-/// lock at all: the version is read first, and only a database that is behind is opened
-/// for writing. Without that, every `nodal` invocation would queue behind every other
-/// one just to open the registry.
-///
-/// When a migration is needed it happens inside one `IMMEDIATE` transaction, and the
-/// version is read again inside it, so a second process that migrated the file while
-/// this one was waiting for the lock leaves nothing to redo.
-///
-/// It answers with the version the file was at before this call, so that a caller can
-/// tell which step it crossed. A step whose work is not SQL — reading each checkout's
-/// `origin`, say — cannot run inside the transaction, and this is how it learns it is
-/// due ([`Store::upgraded_past`]).
-///
 /// # Errors
 /// [`Error::StoreTooNew`] when the database was written by a later version of Nodal,
 /// [`Error::StoreMigration`] when a step failed, [`Error::Store`] when the version
@@ -141,7 +122,6 @@ pub fn run(store: &mut Store) -> Result<u32> {
     Ok(found)
 }
 
-/// The schema version a database is currently at; zero for an empty file.
 fn version(conn: &rusqlite::Connection, path: &std::path::Path) -> Result<u32> {
     conn.query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|source| Error::Store { path: path.to_path_buf(), source: Box::new(source) })
